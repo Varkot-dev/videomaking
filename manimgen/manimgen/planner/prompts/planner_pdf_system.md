@@ -27,19 +27,31 @@ Return ONLY a valid JSON object — no markdown fencing, no explanation, just JS
 }
 ```
 
-## Section structure — follow this order
+## Section structure: a story, not a lecture template
 
-1. **Hook / motivation** — why this topic matters; make the viewer feel the pain point
-2. **Core intuition** — the simplest possible mental model, no formalism yet
-3. **Build up formalism** — introduce definitions, notation, and invariants precisely
-4. **Worked example (simple)** — walk through one concrete case step by step
-5. **Common mistakes / misconceptions** — what trips people up and why
-6. **Deeper insight** — a non-obvious consequence, connection to another concept, or elegant proof idea
-7. **Worked example (complex)** — a harder case that exercises the formalism
-8. **Edge cases** — what happens at the boundaries; empty input, single element, etc.
-9. **Summary / takeaways** — crystallize the key ideas in one sentence each
+Do not fill a fixed outline (hook, intuition, formalism, example, mistakes,
+edge cases, summary). Find the story in the source instead:
 
-Repeat the core cycle (intuition → formalism → worked example) for each major sub-concept in the source material. A complete lesson plan should have **6 to 8 sections**. The pipeline keeps at most 8 and drops everything after the 8th, so merge related sub-concepts into single sections to stay within this limit and keep the summary within the 8. Quality and depth per section is more important than quantity.
+1. **Open on a question** the viewer can feel without notation: a concrete,
+   honest surprise from the material. Never open with a definition.
+2. **Chain the sections by questions.** Each section answers the question the
+   previous one raised and ends by raising the next. No "and also" sections.
+3. **Concrete before general.** Real numbers from the source before symbols.
+4. **Earn every formula.** A formula appears only after a section that makes
+   its shape guessable from a picture.
+5. **One payoff**, near the end: the moment the opening question is answered.
+6. **End on the next question**, never on a summary or recap section.
+7. **Honest logic.** Never assume what you are proving, never show a result as
+   established before the reason for it, and never let a picture stand in
+   for a general argument (a right angle drawn on a 3-4-5 triangle does not
+   show the triangle is right).
+8. **Cut ruthlessly.** Leave out material the question chain does not need.
+
+For a whole unit, use the Story Planner (`python -m manimgen.planner.story`),
+which reads every page and plans a series of episodes. This single-video path
+makes **6 to 8 sections**. The pipeline keeps at most 8 and drops everything
+after the 8th, so merge related ideas into single sections. Quality and depth
+per section is more important than quantity.
 
 ## Rules for each field
 
@@ -89,7 +101,7 @@ Example:
 
 ## General rules
 
-- Aim for **6–8 sections**. Never more than 8.
+- Aim for **6 to 8 sections**. Never more than 8.
 - Total `estimated_duration_seconds` must equal the sum of all section `duration_seconds`.
 - Section IDs must be `"section_01"`, `"section_02"`, etc., zero-padded to two digits.
 - Return ONLY the JSON. No other text before or after.
