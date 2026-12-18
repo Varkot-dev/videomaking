@@ -11,7 +11,10 @@ from manimgen.probes.overlap_report import overlap_issues
 from manimgen.utils import strip_fencing
 from manimgen.validator.codeguard import (
     apply_error_aware_fixes,
+    fix_does_harm,
+    guard_fix,
     precheck_and_autofix_file,
+    precheck_file,
 )
 from manimgen.validator.layout_checker import check_layout
 from manimgen.validator.preflight import PreflightResult
@@ -312,6 +315,8 @@ def apply_timing_gate(
         return code, []
 
     fixed, fixes_applied = auto_fix_timing(code, cue_durations)
+    if fixes_applied and guard_fix(code, fixed, "timing auto-fix") is code:
+        fixes_applied = []
     if fixes_applied:
         with open(scene_path, "w", encoding="utf-8") as f:
             f.write(fixed)
@@ -373,6 +378,11 @@ def retry_scene(
     # model is aware of freeze-frame-tail risk even when it is fixing an
     # unrelated error. Previously these were only printed and lost.
     pending_timing_warnings: list[str] = []
+    # Auto-fixes stay on until an error survives an LLM fix; then the model's
+    # last answer gets one attempt exactly as written (repeated-signature
+    # branch below). last_llm_code is that answer before any auto-fix.
+    autofix = True
+    last_llm_code: str | None = None
 
     # Track the best rendered video across attempts. Later attempts that fail
     # to render at all must not evict an earlier successful render — otherwise
@@ -430,6 +440,12 @@ def retry_scene(
         attempt -= 1  # the real render that follows is this attempt
         print(f"[retry] {why}: doing the real render of the current code.")
 
+    def _capture(dry_run: bool = False) -> dict:
+        kwargs: dict = {"dry_run": True} if dry_run else {}
+        if not autofix:
+            kwargs["autofix"] = False
+        return _run_and_capture(scene_path, class_name, **kwargs)
+
     attempt = 0
     step = 0
     free_steps_left = MAX_RETRIES
@@ -437,9 +453,7 @@ def retry_scene(
         attempt += 1
         step += 1
         if preflight_mode:
-            result = pending_preflight or _run_and_capture(
-                scene_path, class_name, dry_run=True
-            )
+            result = pending_preflight or _capture(dry_run=True)
             pending_preflight = None
             pf = result.get("preflight")
             if result.get("preflight_unusable") or (pf is not None and pf.clean):
@@ -453,7 +467,7 @@ def retry_scene(
                     )
                     + "; doing the real render."
                 )
-                result = _run_and_capture(scene_path, class_name)
+                result = _capture()
         elif reusable_render:
             result = {
                 "success": True,
@@ -469,7 +483,7 @@ def retry_scene(
                 "(same code) instead of rendering it again."
             )
         else:
-            result = _run_and_capture(scene_path, class_name)
+            result = _capture()
         if result["success"] and result.get("preflight") is not None:
             # Dry run with layout findings and no video: fix them (verified by
             # the next dry run) while the budget lasts, else render for real.
@@ -501,14 +515,15 @@ def retry_scene(
             seen_visual_signatures.add(pf_signature)
             with open(scene_path, "w", encoding="utf-8") as f:
                 f.write(code)
-            precheck_and_autofix_file(scene_path)
+            if autofix:
+                precheck_and_autofix_file(scene_path)
             with open(scene_path, encoding="utf-8") as f:
                 code = f.read()
             if _discard_unsafe_fix(scene_path, code, previous_code, "visual"):
                 code = previous_code
                 _stop_preflight("The fix was rejected by the safety gate")
                 continue
-            if cue_durations:
+            if cue_durations and autofix:
                 code, tw = apply_timing_gate(code, scene_path, cue_durations)
                 pending_timing_warnings = tw
             continue
@@ -678,7 +693,8 @@ def retry_scene(
             seen_visual_signatures.add(visual_signature)
             with open(scene_path, "w", encoding="utf-8") as f:
                 f.write(code)
-            precheck_and_autofix_file(scene_path)
+            if autofix:
+                precheck_and_autofix_file(scene_path)
             # Always reload — precheck may have applied auto-fixes in-place
             with open(scene_path, encoding="utf-8") as f:
                 code = f.read()
@@ -687,7 +703,7 @@ def retry_scene(
                 # to have are recorded; a bare return reported it as clean.
                 return _ship_best(result["video_path"])
             # Timing pass — catch timing bugs in the LLM's visual fix
-            if cue_durations:
+            if cue_durations and autofix:
                 code, tw = apply_timing_gate(code, scene_path, cue_durations)
                 pending_timing_warnings = tw
             continue
@@ -709,12 +725,15 @@ def retry_scene(
 
         # Token-free deterministic fixes first.
         local_fixed, local_applied = apply_error_aware_fixes(code, result["stderr"])
-        if local_applied and local_fixed != code and _breaks_compile(code, local_fixed):
+        local_changed = autofix and bool(local_applied) and local_fixed != code
+        local_harm = fix_does_harm(code, local_fixed) if local_changed else []
+        if local_changed and (_breaks_compile(code, local_fixed) or local_harm):
             print(
                 f"[retry] Attempt {attempt}/{MAX_RETRIES} discarded local fixes "
-                f"that left the scene uncompilable: {', '.join(local_applied)}"
+                f"that added findings ({'; '.join(local_harm) or 'uncompilable'}): "
+                f"{', '.join(local_applied)}"
             )
-        elif local_applied and local_fixed != code:
+        elif local_changed:
             code = local_fixed
             with open(scene_path, "w", encoding="utf-8") as f:
                 f.write(code)
@@ -734,6 +753,26 @@ def retry_scene(
         # Re-rendering the unchanged code would only burn attempts producing
         # nothing, so break out (the best-render / fallback logic below
         # handles delivery) instead of spinning idle iterations.
+        if (
+            error_signature in seen_error_signatures
+            and autofix
+            and last_llm_code is not None
+            and last_llm_code != code
+        ):
+            # The error survived an LLM fix, and auto-fixers changed that fix
+            # before it ran. A fixer that breaks the code breaks every fix the
+            # same way, so render the model's last answer as written, once.
+            autofix = False
+            code = last_llm_code
+            with open(scene_path, "w", encoding="utf-8") as f:
+                f.write(code)
+            if attempt == MAX_RETRIES:
+                attempt -= 1  # this one extra attempt is always granted
+            print(
+                "[retry] Same error after an LLM fix: retrying once with no "
+                f"auto-fixes (attempt {attempt + 1}/{MAX_RETRIES})."
+            )
+            continue
         if attempt == MAX_RETRIES:
             break
         if error_signature in seen_error_signatures:
@@ -790,12 +829,14 @@ Original code:
 
         previous_code = code
         code = fixed
+        last_llm_code = fixed
         with open(scene_path, "w", encoding="utf-8") as f:
             f.write(code)
 
         # Local auto-fixes are free and often resolve common ManimGL mismatches.
         # Always reload — precheck may have applied auto-fixes in-place.
-        precheck_and_autofix_file(scene_path)
+        if autofix:
+            precheck_and_autofix_file(scene_path)
         with open(scene_path, encoding="utf-8") as f:
             code = f.read()
         if _discard_unsafe_fix(scene_path, code, previous_code, "error"):
@@ -803,7 +844,7 @@ Original code:
 
         # Timing pass — auto-fix self.wait() values and inject remaining
         # timing warnings into the next attempt's error context.
-        if cue_durations:
+        if cue_durations and autofix:
             code, timing_warnings = apply_timing_gate(code, scene_path, cue_durations)
             # Carry into the NEXT LLM fix prompt so the model is aware of
             # freeze-frame-tail risk even while fixing an unrelated error.
@@ -889,9 +930,16 @@ def _preflight_to_result(pf: PreflightResult) -> dict:
     }
 
 
-def _run_and_capture(scene_path: str, class_name: str, dry_run: bool = False) -> dict:
-    """Precheck, then render (or dry-run, see validator/preflight.py) a scene."""
-    precheck = precheck_and_autofix_file(scene_path)
+def _run_and_capture(
+    scene_path: str, class_name: str, dry_run: bool = False, autofix: bool = True
+) -> dict:
+    """Precheck, then render (or dry-run, see validator/preflight.py) a scene.
+
+    ``autofix=False`` validates the file as written instead of auto-fixing it.
+    """
+    precheck = (
+        precheck_and_autofix_file(scene_path) if autofix else precheck_file(scene_path)
+    )
     if not precheck["ok"]:
         stderr = precheck["stderr"]
         if precheck.get("layout_warnings"):
