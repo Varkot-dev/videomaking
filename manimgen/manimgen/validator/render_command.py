@@ -37,6 +37,8 @@ _BACKGROUND_COLOR = "#1C1C1C"
 # Tells the probe inside the child that this is a dry run (see
 # probes/overlap_probe.py, which must use the same name).
 DRY_RUN_ENV = "MANIMGEN_DRY_RUN"
+# Must match scenekit.CAPTION_BAND_ENV (not imported: it pulls in manimlib).
+CAPTION_BAND_ENV = "MANIMGEN_CAPTION_BAND"
 
 
 def fps_config_file(fps: int) -> str:
@@ -287,6 +289,9 @@ def run_manimgl(
     env.pop(DRY_RUN_ENV, None)
     if dry_run:
         env[DRY_RUN_ENV] = "1"
+    env.pop(CAPTION_BAND_ENV, None)
+    if paths.captions_reserved():
+        env[CAPTION_BAND_ENV] = "1"
     probe_dir = None
     report_path = None
     dry_dir = tempfile.mkdtemp(prefix="manimgen_dry_") if dry_run else None

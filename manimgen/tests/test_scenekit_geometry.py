@@ -202,7 +202,7 @@ class TestViolations:
         assert kit.is_good(v)
 
     def test_leaving_the_label_area_is_bad(self, kit):
-        v = self.check(kit, (0.0, -1.35))  # bottom edge below -1.4
+        v = self.check(kit, (0.0, -1.9))  # bottom edge below -1.95
         assert v["outside"] > 0 and not kit.is_good(v)
         v = self.check(kit, (1.3, 0.0))  # right edge past 1.4
         assert not kit.is_good(v)
@@ -244,3 +244,41 @@ class TestViolations:
                 chosen = name
                 break
         assert chosen not in (None, "right")
+
+
+class TestScreenUse:
+    """The diagram band reaches the bottom of the safe area (no captions)."""
+
+    def test_the_band_uses_the_safe_area_down_to_its_bottom(self, kit):
+        assert kit.DIAGRAM_BAND[1] == pytest.approx(-1.95)
+        assert kit.LABEL_AREA[1] == pytest.approx(-1.95)
+        assert kit.share_outside(kit.DIAGRAM_BAND, kit.SAFE) == 0.0
+        assert kit.share_outside(kit.LABEL_AREA, kit.SAFE) == 0.0
+
+    def test_a_tall_figure_is_drawn_bigger_than_before(self, kit):
+        old_band = (-2.0, -1.4, 1.4, 1.4)
+        pad = (0.4, 0.4, 0.4, 0.4)
+        old = kit.fit_scale(3, 5, old_band, pad)
+        new = kit.fit_scale(3, 5, kit.DIAGRAM_BAND, pad)
+        assert new / old == pytest.approx((3.35 - 0.8) / (2.8 - 0.8))
+
+    def test_captions_keep_their_strip_free(self, kit):
+        assert kit.reserved_band(kit.DIAGRAM_BAND) == (-2.0, -1.4, 1.4, 1.4)
+        assert kit.reserved_band((-2.0, -1.0, 1.4, 1.4)) == (-2.0, -1.0, 1.4, 1.4)
+
+    def test_label_area_is_read_when_called(self, kit, monkeypatch):
+        cand = (0.0, -1.7)
+        ok = kit.candidate_violations(cand, 0.3, 0.2, [], [], set(), False)
+        assert ok["outside"] == 0.0
+        monkeypatch.setattr(kit, "LABEL_AREA", kit.reserved_band(kit.LABEL_AREA))
+        moved = kit.candidate_violations(cand, 0.3, 0.2, [], [], set(), False)
+        assert moved["outside"] > 0.9
+
+    def test_labels_keep_clear_of_the_crowding_distance(self, kit):
+        # 0.05 units from another text: the probe would call it crowded.
+        other = (0.2, -0.1, 0.8, 0.1)
+        near = kit.candidate_violations((0.0 - 0.0, 0.0), 0.3, 0.2, [], [other], set(), False)
+        # label box x -0.15..0.15, gap 0.05 to the other text
+        assert not kit.is_good(near)
+        far = kit.candidate_violations((-0.2, 0.0), 0.3, 0.2, [], [other], set(), False)
+        assert kit.is_good(far)

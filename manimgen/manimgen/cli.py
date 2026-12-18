@@ -1399,6 +1399,10 @@ def main():
     reset_run_budget()
 
     cfg = _load_config()
+    # Renders of a captioned Short keep the caption strip free (scenekit).
+    paths.set_captions(
+        bool(args.captions or cfg.get("shorts", {}).get("captions", {}).get("enabled"))
+    )
     tts_on = _tts_enabled(cfg)
     logger.info(
         "[manimgen] Config: %s | plan and output folders: %s",

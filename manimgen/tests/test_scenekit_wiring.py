@@ -249,3 +249,69 @@ class TestProbeGeometry:
         }
         report = overlap_report._parse(data)
         assert [o.kind for o in report.overlaps] == ["small", "on_shape"]
+
+
+class TestCaptionBand:
+    """A captioned Short keeps the caption strip free; others use it."""
+
+    def _env_of_render(self, monkeypatch, tmp_path):
+        from manimgen import procutil
+        from manimgen.validator import runner as runner_mod
+
+        seen = {}
+
+        def fake(cmd, **kw):
+            seen.update(kw["env"])
+            return (0, "", "", False)
+
+        monkeypatch.setattr(procutil, "run_tree", fake)
+        monkeypatch.setattr(runner_mod, "_find_rendered_video", lambda *a, **k: None)
+        scene = tmp_path / "s.py"
+        scene.write_text(
+            "from manimlib import *\n\n\nclass S(Scene):\n"
+            "    def construct(self):\n        self.wait(1)\n",
+            encoding="utf-8",
+        )
+        render_command.run_manimgl(str(scene), "S")
+        return seen
+
+    def test_the_render_asks_for_the_band_only_when_captions_are_on(
+        self, monkeypatch, tmp_path
+    ):
+        monkeypatch.setattr(paths, "_video_format", "short")
+        monkeypatch.setattr(paths, "_captions", False)
+        assert render_command.CAPTION_BAND_ENV not in self._env_of_render(
+            monkeypatch, tmp_path
+        )
+        monkeypatch.setattr(paths, "_captions", True)
+        env = self._env_of_render(monkeypatch, tmp_path)
+        assert env[render_command.CAPTION_BAND_ENV] == "1"
+
+    def test_captions_never_reserve_a_band_in_landscape(self, monkeypatch):
+        monkeypatch.setattr(paths, "_video_format", "landscape")
+        monkeypatch.setattr(paths, "_captions", True)
+        assert not paths.captions_reserved()
+
+    @pytest.mark.parametrize("flag, bottom", [("1", -1.4), ("", -1.95)])
+    def test_the_kit_package_moves_the_band(self, flag, bottom):
+        import subprocess
+        import sys
+
+        pytest.importorskip("manimlib")
+        env = dict(os.environ, MANIMGEN_CAPTION_BAND=flag)
+        code = (
+            "from manimgen.scenekit import shorts, CAPTION_BAND_ENV;"
+            "print(CAPTION_BAND_ENV, shorts.DIAGRAM_BAND[1], shorts.LABEL_AREA[1])"
+        )
+        out = subprocess.run(
+            [sys.executable, "-c", code],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        assert out.returncode == 0, out.stderr
+        name, band, label = out.stdout.split()
+        assert name == render_command.CAPTION_BAND_ENV
+        assert float(band) == pytest.approx(bottom)
+        assert float(label) == pytest.approx(bottom)

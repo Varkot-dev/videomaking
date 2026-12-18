@@ -42,9 +42,32 @@ REPORT_VERSION = 1
 # real end-to-end run (#97) and the hand-verified examples: see
 # tests/fixtures/overlap/CALIBRATION.md for the numbers.
 OVERLAP_THRESHOLD = 0.2
-# Intersections smaller than this (scene units squared) are ignored: glyph
-# boxes of neighbouring lines can graze each other by a hair.
+# Intersections smaller than this (scene units squared) are ignored when they
+# also cover less than SMALL_TEXT_FRACTION of the smaller box: glyph boxes of
+# neighbouring lines can graze each other by a hair. Two short labels drawn
+# on top of each other ("a" over "b") have a tiny area but a high fraction,
+# and are reported.
 MIN_OVERLAP_AREA = 0.02
+SMALL_TEXT_FRACTION = 0.5
+# Two copies of the same string count as one text (a copy fading into its
+# replacement) only when their boxes nearly coincide (intersection over union
+# at or above this). The same string drawn half over itself is a defect.
+SAME_TEXT_IOU = 0.8
+# "crowded": two separate texts closer than this (scene units, gap between
+# their boxes) without overlapping. 0.06 units is about 14 px of a 1080 px
+# wide short or 8 px of a 1920 px landscape frame: letters of the two texts
+# read as one line. Texts inside one group (an equation built from parts,
+# lines arranged together) are never compared, so deliberate tight spacing
+# is not flagged.
+MIN_GAP = 0.06
+# Mid-animation check: every play() is also sampled at these progress points
+# (not only at its end), so text that ghosts over other text while one fades
+# out and the other fades in, or that sits on other text for most of a move,
+# is seen. A pair is reported when it overlaps in at least MOVING_MIN_HITS of
+# the samples before the end (a brief pass-through is not a defect) and does
+# not still overlap at the end (the settled check reports that one).
+SAMPLE_ALPHAS = (0.25, 0.5, 0.75)
+MOVING_MIN_HITS = 2
 # A text whose most opaque part is at or below this is treated as invisible.
 MIN_OPACITY = 0.05
 # morph_collision() score above which a TransformMatchingTex midpoint would be
@@ -139,6 +162,9 @@ class Finding:
     # "unsafe": a sits under the app's buttons or caption (vertical shorts).
     # "small": a is rendered below font_size 22 (fraction is its size relative
     # to 22). "on_shape": a sits on the outline or fill of shape b.
+    # "crowded": a and b do not overlap but nearly touch (fraction is the gap
+    # in scene units). "moving_overlap": a is drawn over b during an
+    # animation, but not at its end.
     kind: str = "overlap"
 
     def as_dict(self) -> dict:
@@ -180,6 +206,24 @@ def overlap_fraction(
     if smaller <= 0:
         return 0.0
     return intersection_area(a, b) / smaller
+
+
+def iou(
+    a: tuple[float, float, float, float], b: tuple[float, float, float, float]
+) -> float:
+    """Intersection over union of two boxes (0.0 to 1.0)."""
+    inter = intersection_area(a, b)
+    union = _area(a) + _area(b) - inter
+    return inter / union if union > 0 else 0.0
+
+
+def box_gap(
+    a: tuple[float, float, float, float], b: tuple[float, float, float, float]
+) -> float:
+    """Distance between two boxes; 0.0 when they touch or overlap."""
+    dx = max(0.0, max(a[0], b[0]) - min(a[2], b[2]))
+    dy = max(0.0, max(a[1], b[1]) - min(a[3], b[3]))
+    return (dx * dx + dy * dy) ** 0.5
 
 
 def outside_fraction(
@@ -345,21 +389,86 @@ def overlapping_pairs(
     """Pairs of items whose boxes overlap above ``threshold``.
 
     Skipped: one item is an ancestor of the other, both show the same string
-    (a copy fading into its replacement), or the intersection is tiny.
+    in nearly the same place (a copy fading into its replacement), or the
+    intersection is tiny AND covers little of the smaller box (grazing).
     """
     found = []
     for i, a in enumerate(items):
         for b in items[i + 1 :]:
             if a.ident in b.ancestors or b.ident in a.ancestors:
                 continue
-            if _normalize(a.text) == _normalize(b.text):
-                continue
-            if intersection_area(a.box, b.box) < min_area:
+            if (
+                _normalize(a.text) == _normalize(b.text)
+                and iou(a.box, b.box) >= SAME_TEXT_IOU
+            ):
                 continue
             frac = overlap_fraction(a.box, b.box)
+            if intersection_area(a.box, b.box) < min_area and (
+                frac < SMALL_TEXT_FRACTION
+            ):
+                continue
             if frac >= threshold:
                 found.append((a, b, frac))
     return found
+
+
+def _same_group(a: TextItem, b: TextItem) -> bool:
+    """True when both texts belong to one top-level group of the scene."""
+    return bool(a.ancestors and b.ancestors and a.ancestors[0] == b.ancestors[0])
+
+
+def crowded_pairs(
+    items: list[TextItem], min_gap: float = MIN_GAP
+) -> list[tuple[TextItem, TextItem, float]]:
+    """Pairs of separate texts that nearly touch: (a, b, gap).
+
+    Texts in one group, ancestor/descendant pairs, and pairs that overlap
+    (the overlap check covers them) are skipped.
+    """
+    found = []
+    for i, a in enumerate(items):
+        for b in items[i + 1 :]:
+            if a.ident in b.ancestors or b.ident in a.ancestors or _same_group(a, b):
+                continue
+            if intersection_area(a.box, b.box) > 0:
+                continue
+            gap = box_gap(a.box, b.box)
+            if gap < min_gap:
+                found.append((a, b, gap))
+    return found
+
+
+def moving_pairs(
+    samples: list[list[TextItem]],
+    end: list[TextItem],
+    together,
+    threshold: float = OVERLAP_THRESHOLD,
+    min_hits: int = MOVING_MIN_HITS,
+) -> list[tuple[TextItem, TextItem, float]]:
+    """Pairs that overlap during an animation but not at its end.
+
+    ``samples`` are the visible texts at each sampled progress point, ``end``
+    those at the end of the animation. ``together(a, b)`` is True when both
+    texts belong to ONE animation's mobject (a FadeTransform or a morph between
+    them, which is meant to blend). Returns (a, b, largest fraction) for pairs
+    seen in at least ``min_hits`` samples; a and b are from the last sample
+    that showed the pair.
+    """
+    settled = {
+        (_normalize(a.text), _normalize(b.text))
+        for a, b, _f in overlapping_pairs(end, threshold)
+    }
+    hits: dict = {}
+    for items in samples:
+        for a, b, frac in overlapping_pairs(items, threshold):
+            if together(a, b):
+                continue
+            key = (_normalize(a.text), _normalize(b.text))
+            if key in settled or key[::-1] in settled:
+                continue
+            count, best, _a, _b = hits.get(key, (0, 0.0, a, b))
+            hits[key] = (count + 1, max(best, frac), a, b)
+    return [(a, b, best) for count, best, a, b in hits.values() if count >= min_hits]
 
 
 def morph_collision(glyphs: list[tuple[int, tuple, float]]) -> float:
@@ -416,6 +525,38 @@ class OverlapRecorder:
                 continue
             self._add(
                 Finding(time, shorten(a.text), shorten(b.text), frac, a.kind, b.kind)
+            )
+
+    def observe_crowded(self, time: float, items: list[TextItem]) -> None:
+        """Report separate texts that nearly touch (see MIN_GAP)."""
+        for a, b, gap in crowded_pairs(items):
+            self._add(
+                Finding(
+                    time,
+                    shorten(a.text),
+                    shorten(b.text),
+                    gap,
+                    a.kind,
+                    b.kind,
+                    "crowded",
+                )
+            )
+
+    def observe_moving(
+        self, time: float, samples: list, end: list, together=lambda a, b: False
+    ) -> None:
+        """Report text drawn over other text during an animation (not at its end)."""
+        for a, b, frac in moving_pairs(samples, end, together, self.threshold):
+            self._add(
+                Finding(
+                    time,
+                    shorten(a.text),
+                    shorten(b.text),
+                    frac,
+                    a.kind,
+                    b.kind,
+                    "moving_overlap",
+                )
             )
 
     def observe_bounds(
@@ -507,7 +648,10 @@ class OverlapRecorder:
         )
 
     def _add(self, finding: Finding) -> None:
-        key = (finding.kind, *sorted((finding.a, finding.b)))
+        # A pair already reported as overlapping (settled or mid-animation) is
+        # one defect, not two.
+        family = "overlap" if finding.kind == "moving_overlap" else finding.kind
+        key = (family, *sorted((finding.a, finding.b)))
         if key in self.seen:
             return
         self.seen.add(key)
@@ -817,6 +961,7 @@ def _observe(scene) -> None:
         items = collect_text_items(scene)
         now = float(getattr(scene, "time", 0.0))
         _state["recorder"].observe(now, items)
+        _state["recorder"].observe_crowded(now, items)
         margins = parse_margins(os.environ.get(SAFE_MARGINS_ENV))
         _state["recorder"].observe_bounds(now, items, margins)
         # Shorts only (safe margins set): font_size 22 is the phone floor, and
@@ -924,6 +1069,50 @@ def _observe_morphs(scene, animations) -> None:
         _record_error("morph", exc)
 
 
+def _observe_moving(scene, animations) -> None:
+    """Sample a play() at SAMPLE_ALPHAS and at its end, then restore its start.
+
+    Runs right after the animations begin, in a real render and in a dry run
+    alike (a dry run draws no frames in between). Each animation is
+    interpolated to the sample point, the visible texts are collected, and
+    every animation is put back to progress 0 before the play goes on.
+    """
+    animations = [a for a in animations if hasattr(a, "interpolate")]
+    if not animations:
+        return
+    try:
+        groups = []
+        for anim in animations:
+            mob = getattr(anim, "mobject", None)
+            if mob is not None and hasattr(mob, "get_family"):
+                groups.append({id(m) for m in mob.get_family()})
+
+        def together(a, b) -> bool:
+            ids_a = {a.ident, *a.ancestors}
+            ids_b = {b.ident, *b.ancestors}
+            return any(ids_a & g and ids_b & g for g in groups)
+
+        samples = []
+        try:
+            for alpha in SAMPLE_ALPHAS:
+                for anim in animations:
+                    anim.interpolate(alpha)
+                samples.append(collect_text_items(scene))
+            for anim in animations:
+                anim.interpolate(1.0)
+            end = collect_text_items(scene)
+        finally:
+            for anim in animations:
+                anim.interpolate(0.0)
+        if _state["recorder"] is None:
+            _state["recorder"] = OverlapRecorder()
+        run_time = max(float(getattr(a, "run_time", 0.0) or 0.0) for a in animations)
+        mid = float(getattr(scene, "time", 0.0)) + run_time / 2
+        _state["recorder"].observe_moving(mid, samples, end, together)
+    except Exception as exc:  # a probe bug must never break a render
+        _record_error("moving", exc)
+
+
 def patch_scene_module(module) -> None:
     """Wrap Scene.post_play and Scene.tear_down in ``manimlib.scene.scene``."""
     scene_cls = getattr(module, "Scene", None)
@@ -960,6 +1149,7 @@ def patch_scene_module(module) -> None:
         _nudge_new_text(self, [getattr(a, "mobject", None) for a in animations])
         result = original_begin(self, animations, *args, **kwargs)
         _observe_morphs(self, animations)
+        _observe_moving(self, animations)
         return result
 
     def tear_down(self, *args, **kwargs):

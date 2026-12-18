@@ -14,7 +14,7 @@ from pathlib import Path
 from manimgen.bench import RUNS_DIR
 
 OUTCOMES = ("ok", "accepted_with_defects", "fallback")
-FINDING_KINDS = ("overlap", "offscreen", "unsafe")
+FINDING_KINDS = ("overlap", "moving_overlap", "crowded", "offscreen", "unsafe")
 
 _SUMMARY = re.compile(r"Run summary for .*?: (\d+) sections? \(([^)]*)\)")
 _COUNT = re.compile(r"(\d+)\s+([a-z_]+)")

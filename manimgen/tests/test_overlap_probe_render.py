@@ -164,3 +164,30 @@ def test_vertical_short_nudges_text_that_is_slightly_out(tmp_path, monkeypatch):
     assert not res.overlaps, res.overlaps
     sidecar = Path(res.video_path + ".overlaps.json")
     assert json.loads(sidecar.read_text(encoding="utf-8"))["nudges"] == 2
+
+
+_GHOST = """from manimlib import *
+
+
+class Ghost(Scene):
+    def construct(self):
+        old = Text("old line of text", font_size=48)
+        new = Text("new line of text", font_size=48).shift(RIGHT * 0.3)
+        self.play(FadeIn(old), run_time=0.3)
+        # Crossfade at one spot: both are on screen for most of the play, and
+        # only the new one is left at its end, so the settled check sees nothing.
+        self.play(FadeOut(old), FadeIn(new), run_time=1.0)
+        self.wait(0.2)
+"""
+
+
+@pytest.mark.timeout(300)
+def test_text_ghosting_mid_animation_is_reported(tmp_path, monkeypatch):
+    src = tmp_path / "src" / "ghost.py"
+    src.parent.mkdir()
+    src.write_text(_GHOST, encoding="utf-8")
+    res = _render(tmp_path, monkeypatch, src, "Ghost")
+    assert res.ok, res.stderr
+    assert res.probe_error is None
+    found = [(o.kind, {o.a, o.b}) for o in res.overlaps]
+    assert found == [("moving_overlap", {"old line of text", "new line of text"})]
