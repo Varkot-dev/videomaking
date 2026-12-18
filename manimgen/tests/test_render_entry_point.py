@@ -311,3 +311,25 @@ def test_long_scene_gets_a_longer_render_budget(tmp_path):
         + render_command._RENDER_SECONDS_PER_VIDEO_SECOND * 45
     )
     assert render_command._scene_timeout(str(tmp_path / "missing.py")) == base
+
+
+# -- each render gets its own temp folder ---------------------------------------
+
+
+def test_each_render_gets_a_private_temp_folder_that_is_removed(scene, monkeypatch):
+    """Parallel renders shared manimgl's <tempdir>/<hash>.svg for the same text,
+    and one deleted it before the other read it (bench, Dec 2026)."""
+    seen: list[str] = []
+
+    def fake(cmd, **kw):
+        env = kw["env"]
+        assert env["TMPDIR"] == env["TEMP"] == env["TMP"]
+        assert os.path.isdir(env["TMPDIR"]), "the folder exists while manimgl runs"
+        seen.append(env["TMPDIR"])
+        return (1, "", "boom", False)
+
+    monkeypatch.setattr(procutil, "run_tree", fake)
+    render_command.run_manimgl(scene, "S")
+    render_command.run_manimgl(scene, "S")
+    assert len(set(seen)) == 2, "two renders never share a temp folder"
+    assert not any(os.path.exists(d) for d in seen), "removed after the render"
