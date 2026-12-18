@@ -297,11 +297,19 @@ class TestCaptionBand:
         import subprocess
         import sys
 
-        pytest.importorskip("manimlib")
         env = dict(os.environ, MANIMGEN_CAPTION_BAND=flag)
+        # A stub manimlib (as in test_scenekit_geometry): importing the real one
+        # needs a display, and only the kit's band constants matter here.
         code = (
-            "from manimgen.scenekit import shorts, CAPTION_BAND_ENV;"
-            "print(CAPTION_BAND_ENV, shorts.DIAGRAM_BAND[1], shorts.LABEL_AREA[1])"
+            "import sys, types\n"
+            "stub = types.ModuleType('manimlib')\n"
+            "for n in ('StringMobject', 'DecimalNumber', 'Brace', 'Checkmark',"
+            " 'Exmark', 'Scene'):\n"
+            "    setattr(stub, n, type(n, (), {}))\n"
+            "stub.GOLD = stub.WHITE = '#ffffff'\n"
+            "sys.modules['manimlib'] = stub\n"
+            "from manimgen.scenekit import shorts, CAPTION_BAND_ENV\n"
+            "print(CAPTION_BAND_ENV, shorts.DIAGRAM_BAND[1], shorts.LABEL_AREA[1])\n"
         )
         out = subprocess.run(
             [sys.executable, "-c", code],
