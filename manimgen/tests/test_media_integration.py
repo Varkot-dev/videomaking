@@ -206,3 +206,131 @@ def test_real_mux_replaces_existing_clip_and_leaves_no_temp(tmp_path):
     muxer.mux_audio_video(video, audio, str(out_dir / "m.mp4"))
     assert [p.name for p in out_dir.iterdir()] == ["m.mp4"]
     assert sorted(_kinds(_probe(out_dir / "m.mp4"))) == ["audio", "video"]
+
+
+# ---------------------------------------------------------------------------
+# Narration stays locked to the picture (measured on real narrated renders:
+# each cue slice started with 21 ms of encoder padding, and the stream-copy
+# concat let each clip's AAC overhang pile up, so by the sixth cue of a Short
+# the voice was heard 0.17 s after its picture).
+# ---------------------------------------------------------------------------
+
+_SR = 48000
+
+
+def _clicks_wav(path, seconds, at):
+    """A silent mono wav with a 5 ms full-scale click at each time in ``at``."""
+    import wave
+
+    import numpy as np
+
+    pcm = np.zeros(int(seconds * _SR), dtype="<i2")
+    for t in at:
+        a = int(round(t * _SR))
+        pcm[a : a + int(0.005 * _SR)] = 20000
+    with wave.open(str(path), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(_SR)
+        w.writeframes(pcm.tobytes())
+    return str(path)
+
+
+def _decoded(path):
+    import numpy as np
+
+    r = subprocess.run(
+        ["ffmpeg", "-v", "error", "-i", str(path), "-vn", "-ac", "1",
+         "-ar", str(_SR), "-f", "s16le", "-"],
+        capture_output=True, timeout=60,
+    )  # fmt: skip
+    assert r.returncode == 0, r.stderr
+    return np.frombuffer(r.stdout, dtype="<i2")
+
+
+def _click_times(path):
+    """Start time (s) of every click in the decoded audio of ``path``."""
+    import numpy as np
+
+    loud = np.flatnonzero(np.abs(_decoded(path)) > 8000)
+    if loud.size == 0:
+        return []
+    starts = [loud[0]] + [b for a, b in zip(loud, loud[1:]) if b - a > _SR // 20]
+    return [s / _SR for s in starts]
+
+
+def test_slice_audio_keeps_each_cue_onset_at_the_start_of_its_slice(tmp_path):
+    onsets = [0.25, 1.3, 2.45]
+    src = _clicks_wav(tmp_path / "full.wav", 3.5, onsets)
+    segs = [
+        CueSegment(cue_index=i, total_cues=3, start_time=t, duration=0.5)
+        for i, t in enumerate(onsets)
+    ]
+    outs = audio_slicer.slice_audio(src, segs, str(tmp_path / "s"), "section_01")
+    # Cue 0 is cut from 0.0, so its click stays at 0.25; the others start on it.
+    want = [0.25, 0.0, 0.0]
+    for out, expected in zip(outs, want):
+        assert _click_times(out)[0] == pytest.approx(expected, abs=0.002)
+
+
+def test_assembled_narration_does_not_drift_across_cues(small_render):
+    tmp_path = small_render
+    # Six cues of lengths that are not whole AAC frames, one click at each
+    # cue's start: the click must be heard when that cue's picture starts.
+    lengths = [1.1, 0.9, 1.0333, 0.8667, 1.2, 0.9667]
+    starts = [sum(lengths[:i]) for i in range(len(lengths))]
+    full = _clicks_wav(tmp_path / "narration.wav", sum(lengths), starts)
+    segs = [
+        CueSegment(cue_index=i, total_cues=len(lengths), start_time=s, duration=d)
+        for i, (s, d) in enumerate(zip(starts, lengths))
+    ]
+    slices = audio_slicer.slice_audio(full, segs, str(tmp_path / "s"), "section_01")
+    render = _make_video(tmp_path / "scene.mp4", sum(lengths))
+    cuts = muxer.cut_video_at_cues(
+        render, starts, lengths, str(tmp_path / "mux"), "section_01"
+    )
+    clips = [
+        muxer.mux_audio_video(v, a, str(tmp_path / "mux" / f"section_01_cue{i:02d}.mp4"))
+        for i, (v, a) in enumerate(zip(cuts, slices))
+    ]
+    out = assembler.assemble_video(clips, "drift")
+    heard = _click_times(out)
+    assert len(heard) == len(starts)
+    for got, want in zip(heard, starts):
+        assert got == pytest.approx(want, abs=1.5 / 30)  # within 1.5 frames
+    assert _stream_duration(out, "audio") == pytest.approx(
+        _stream_duration(out, "video"), abs=0.03
+    )
+
+
+def test_crossfaded_sections_keep_narration_on_the_picture(small_render):
+    tmp_path = small_render
+    # Two sections of three cues each; after the 0.3 s crossfade the second
+    # section's clicks must still land on its cue starts.
+    lengths = [0.9667, 1.0333, 1.1]
+    clips = []
+    for sec in (1, 2):
+        starts = [sum(lengths[:i]) for i in range(3)]
+        full = _clicks_wav(tmp_path / f"n{sec}.wav", sum(lengths), starts)
+        segs = [
+            CueSegment(cue_index=i, total_cues=3, start_time=s, duration=d)
+            for i, (s, d) in enumerate(zip(starts, lengths))
+        ]
+        sid = f"section_{sec:02d}"
+        slices = audio_slicer.slice_audio(full, segs, str(tmp_path / "s"), sid)
+        render = _make_video(tmp_path / f"scene{sec}.mp4", sum(lengths))
+        cuts = muxer.cut_video_at_cues(
+            render, starts, lengths, str(tmp_path / "mux"), sid
+        )
+        clips += [
+            muxer.mux_audio_video(v, a, str(tmp_path / "mux" / f"{sid}_cue{i:02d}.mp4"))
+            for i, (v, a) in enumerate(zip(cuts, slices))
+        ]
+    out = assembler.assemble_video(clips, "two sections")
+    section = sum(lengths)
+    second = section - assembler._XFADE_DURATION
+    want = [0.0, 0.9667, 2.0] + [second + s for s in (0.0, 0.9667, 2.0)]
+    heard = _click_times(out)
+    assert len(heard) == len(want)
+    for got, expected in zip(heard, want):
+        assert got == pytest.approx(expected, abs=1.5 / 30)

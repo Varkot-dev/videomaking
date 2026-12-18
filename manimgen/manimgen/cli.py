@@ -333,6 +333,18 @@ def _section_key(
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
 
 
+# Bumped when the way narration is cut and muxed onto cue clips changes, so
+# clips muxed by older code are rebuilt on --resume while the (expensive)
+# section render is still reused. av2: cue slices no longer start with 21 ms
+# of encoder padding (narration used to drift behind the picture).
+_MUX_FORMAT = "av2"
+
+
+def _mux_key(key: str) -> str:
+    """Content key recorded on muxed cue clips (see _MUX_FORMAT)."""
+    return f"{key}-{_MUX_FORMAT}"
+
+
 def _sidecar_hash_path(video_path: str) -> str:
     """Sidecar file that stores the content key next to a cached video."""
     return video_path + ".hash"
@@ -895,7 +907,7 @@ def _run_section(
     cue_durations = _cue_durations(segments) if segments else None
     key = _section_key(section, current_topic_hash, cue_durations)
 
-    if segments and _all_cues_muxed(section, idx, len(segments), key):
+    if segments and _all_cues_muxed(section, idx, len(segments), _mux_key(key)):
         log.info("[manimgen] All cues already muxed, skipping section")
         clips = [_muxed_path_for(section, idx, i) for i in range(len(segments))]
         status, reason = _cached_outcome(clips[0])
@@ -955,7 +967,7 @@ def _run_section(
                     audio_slices,
                     cue_durations,
                     log,
-                    key,
+                    _mux_key(key),
                     render.status,
                     render.reason,
                 )

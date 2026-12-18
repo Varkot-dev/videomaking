@@ -88,8 +88,7 @@ async def _generate_async(
         voice,
         rate=rate,
         boundary="WordBoundary",
-        # Optional tts.proxy in config.yaml; HTTPS_PROXY is honoured anyway.
-        proxy=_TTS_CFG.get("proxy") or None,
+        proxy=_edge_proxy(),
     )
 
     audio_chunks: list[bytes] = []
@@ -114,6 +113,25 @@ async def _generate_async(
         f.write(b"".join(audio_chunks))
 
     return word_timestamps
+
+
+def _edge_proxy() -> str | None:
+    """Proxy for the edge-tts websocket: tts.proxy, else HTTPS_PROXY.
+
+    edge-tts connects with a wss:// URL, and aiohttp only reads a proxy from the
+    environment for that scheme from WSS_PROXY, which nobody sets. Behind a
+    proxy that must be used (a campus or office network, a cloud sandbox) the
+    connection then fails as "Name or service not known" and narration falls
+    back or stops, although the service is reachable.
+    """
+    configured = _TTS_CFG.get("proxy")
+    if configured:
+        return configured
+    for name in ("WSS_PROXY", "wss_proxy", "HTTPS_PROXY", "https_proxy"):
+        value = os.environ.get(name)
+        if value:
+            return value
+    return None
 
 
 def _generate_edge(

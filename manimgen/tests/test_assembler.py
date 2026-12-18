@@ -214,14 +214,19 @@ class TestHardConcat:
         assert "-f" in flags
         assert "concat" in args
 
-    def test_uses_stream_copy(self, tmp_path):
+    def test_copies_video_and_cuts_each_clips_audio_to_its_video(self, tmp_path):
         clips = _make_clips(tmp_path, ["a.mp4", "b.mp4"])
         out = str(tmp_path / "merged.mp4")
         with patch("manimgen.renderer.assembler.subprocess.run",
-                   return_value=_ok()) as mock_run:
+                   return_value=_ok()) as mock_run, \
+             patch("manimgen.renderer.assembler._video_stream_duration",
+                   side_effect=[1.5, 2.25]):
             _hard_concat(clips, out)
-        cmd = " ".join(mock_run.call_args[0][0])
-        assert "-c copy" in cmd or ("-c" in cmd and "copy" in cmd)
+        cmd = mock_run.call_args[0][0]
+        assert cmd[cmd.index("-c:v") + 1] == "copy"
+        graph = cmd[cmd.index("-filter_complex") + 1]
+        assert "atrim=end=1.500000" in graph and "atrim=end=2.250000" in graph
+        assert "concat=n=2:v=0:a=1" in graph
 
 
 # ---------------------------------------------------------------------------
@@ -235,7 +240,7 @@ class TestXfadePair:
         out = str(tmp_path / "out.mp4")
         with patch("manimgen.renderer.assembler.subprocess.run",
                    return_value=_ok()) as mock_run, \
-             patch("manimgen.renderer.assembler._video_duration", return_value=5.0):
+             patch("manimgen.renderer.assembler._video_stream_duration", return_value=5.0):
             _xfade_pair(a, b, out)
         cmd = " ".join(mock_run.call_args[0][0])
         assert "xfade" in cmd
@@ -246,7 +251,7 @@ class TestXfadePair:
         out = str(tmp_path / "out.mp4")
         with patch("manimgen.renderer.assembler.subprocess.run",
                    return_value=_ok()) as mock_run, \
-             patch("manimgen.renderer.assembler._video_duration", return_value=5.0):
+             patch("manimgen.renderer.assembler._video_stream_duration", return_value=5.0):
             _xfade_pair(a, b, out)
         cmd = " ".join(mock_run.call_args[0][0])
         assert str(_XFADE_DURATION) in cmd
@@ -259,7 +264,7 @@ class TestXfadePair:
         expected_offset = video_dur - _XFADE_DURATION
         with patch("manimgen.renderer.assembler.subprocess.run",
                    return_value=_ok()) as mock_run, \
-             patch("manimgen.renderer.assembler._video_duration",
+             patch("manimgen.renderer.assembler._video_stream_duration",
                    return_value=video_dur):
             _xfade_pair(a, b, out)
         cmd = " ".join(mock_run.call_args[0][0])
@@ -272,7 +277,7 @@ class TestXfadePair:
         out = str(tmp_path / "out.mp4")
         with patch("manimgen.renderer.assembler.subprocess.run",
                    return_value=_ok()) as mock_run, \
-             patch("manimgen.renderer.assembler._video_duration",
+             patch("manimgen.renderer.assembler._video_stream_duration",
                    return_value=0.1):
             _xfade_pair(a, b, out)
         # The filtergraph is the second element of the ffmpeg command list.

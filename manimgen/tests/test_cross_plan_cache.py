@@ -307,6 +307,25 @@ class TestSameContentIsReused:
         assert fakes.codegen_calls == codegen
 
 
+    def test_clips_muxed_by_older_code_are_remuxed_but_render_reused(
+        self, fakes, monkeypatch
+    ):
+        # Clips muxed before cue slices lost their 21 ms of encoder padding
+        # carry the bare section key; they must be rebuilt (the narration in
+        # them drifts), while the expensive render is still reused.
+        fakes.run(monkeypatch, GD, "gradient descent")
+        for name in os.listdir(fakes.dirs["muxed"]):
+            if name.endswith(".hash"):
+                path = os.path.join(fakes.dirs["muxed"], name)
+                key = _read(path).splitlines()[0]
+                assert key.endswith("-" + cli._MUX_FORMAT)
+                _write(path, key[: -len(cli._MUX_FORMAT) - 1])
+        codegen, muxes = fakes.codegen_calls, fakes.mux_calls
+        fakes.run(monkeypatch, None, "gradient descent", resume=True)
+        assert fakes.codegen_calls == codegen
+        assert fakes.mux_calls - muxes == 3
+
+
 class TestPartialSidecars:
     def test_missing_muxed_sidecar_is_stale(self, fakes, monkeypatch):
         fakes.run(monkeypatch, GD, "gradient descent")

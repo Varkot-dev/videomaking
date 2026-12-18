@@ -127,7 +127,12 @@ edge-tts narration. Microsoft's speech service still answers HTTP 403 to edge-tt
 from GitHub's Linux and Windows runners (issue #109, measured on 2026-10-12 with
 `scripts/tts_smoke.py`) and cannot be reached from the cloud container used for
 agent sessions. Whether it works from the library PC's network has never been
-tried: run `python scripts/tts_smoke.py` there. The default voice is now the
+tried: run `python scripts/tts_smoke.py` there (since 2026-12-18 it always calls
+edge-tts with the offline fallback off; before that, with the shipped engine
+kokoro, it reported PASS from the offline voice without reaching the service).
+edge-tts is now given `tts.proxy` or else `HTTPS_PROXY`, because aiohttp ignores
+`HTTPS_PROXY` for its wss:// connection and failed behind a required proxy with
+"Name or service not known". The default voice is now the
 offline Kokoro am_michael (chosen by the owner on 2026-11-19): with
 `pip install -r requirements-voice.txt` narration needs no speech service, and a
 failed edge-tts call (when `tts.engine` is edge-tts) also switches that run to it.
@@ -138,7 +143,13 @@ run stops after planning (exit code 1) unless you use `--allow-silent` or
 edge-tts, and how close its word times are on real speech (cue onsets are exact
 by construction, word times inside a cue are estimated from phoneme counts; one
 proxy check against the audio's energy dips gave a median miss of about 50 ms on
-one 2-cue sample). The model download from GitHub releases has only been run
+one 2-cue sample). End to end, measured on 2026-12-18 with Kokoro on a six-cue
+draft Short and a two-section 1080p60 video (scenes from a stand-in director
+that colours each cue, narration located in the final mp4 by cross-correlation
+against the TTS output): every cue's voice is heard within two frames of its
+picture, with no drift across cues or sections. Before that day's fixes the voice
+fell 21 ms further behind per cue (up to 0.17 s by the last cue) and the first
+syllable of each later section was faded in. The model download from GitHub releases has only been run
 from a Linux cloud machine, never on Windows or macOS.
 
 **Graphics on the library PC.** Rendering on its Intel UHD 770 is unverified.

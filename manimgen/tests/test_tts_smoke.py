@@ -290,3 +290,22 @@ def test_missing_ffprobe_is_fail(tmp_path, monkeypatch):
     monkeypatch.setattr(ts.shutil, "which", lambda name: None)
     checks = ts.run_all(_args(tmp_path), emit=lambda *_: None)
     assert ts.exit_code(checks) == 1
+
+
+def test_narrate_is_pinned_to_edge_tts_without_fallback(monkeypatch):
+    # With the shipped engine (kokoro) the smoke test used to pass from the
+    # offline voice and never reach Microsoft's service (#109).
+    from manimgen.renderer import tts
+
+    monkeypatch.setitem(tts._TTS_CFG, "engine", "kokoro")
+    monkeypatch.setitem(tts._TTS_CFG, "fallback_engine", "kokoro")
+    seen = {}
+
+    def fake(text, path):
+        seen.update(engine=tts._TTS_CFG["engine"], fb=tts._TTS_CFG["fallback_engine"])
+        return path, [WordTimestamp("hi", 0.0, 0.2)]
+
+    monkeypatch.setattr(tts, "generate_narration", fake)
+    assert len(ts.narrate("hi", "x.mp3")) == 1
+    assert seen == {"engine": "edge-tts", "fb": "none"}
+    assert tts._TTS_CFG["engine"] == "kokoro"  # restored afterwards

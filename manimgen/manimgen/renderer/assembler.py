@@ -31,6 +31,11 @@ from manimgen import paths
 from manimgen.utils import ffmpeg_concat_line, replace_with_retry
 
 _XFADE_DURATION = 0.3
+# The narration is overlapped, not faded, across a section crossfade. Each
+# section's audio ends and starts in silence (the voice's tail and lead-in), so
+# a straight overlap loses nothing, while acrossfade's default fade-in turned
+# down the first syllable of every section after the first.
+_AUDIO_OVERLAP = "c1=nofade:c2=nofade"
 _CUE00_PATTERN = re.compile(r"_cue00\.mp4$")
 
 # Audio-stream probe budgets. This is a metadata-only ffprobe (no decoding), so
@@ -137,6 +142,11 @@ def _normalise_all(clip_paths: list[str], work_dir: str) -> list[str]:
     for i, path in enumerate(clip_paths):
         norm = os.path.join(work_dir, f"_norm_{i:03d}.mp4")
         if _has_audio_stream(path):
+            # The audio is cut or padded to the video's exact length. An AAC
+            # track always runs a little past its video (the encoder works in
+            # 1024-sample frames), and that excess would otherwise push every
+            # later clip's narration further behind its picture.
+            dur = _video_stream_duration(path)
             cmd = [
                 "ffmpeg",
                 "-y",
@@ -144,6 +154,8 @@ def _normalise_all(clip_paths: list[str], work_dir: str) -> list[str]:
                 path,
                 "-vf",
                 _vf_scale(),
+                "-af",
+                _exact_length_filter(dur),
                 "-c:v",
                 "libx264",
                 "-preset",
@@ -315,7 +327,7 @@ def _xfade_chain_plan(durations: list[float]) -> list[tuple[float, float]]:
 
 def _xfade_chain(clips: list[str], out: str) -> None:
     """Crossfade all section clips in one ffmpeg run (one encode in total)."""
-    durations = [_video_duration(c) for c in clips]
+    durations = [_video_stream_duration(c) for c in clips]
     plan = _xfade_chain_plan(durations)
 
     filters: list[str] = []
@@ -327,7 +339,7 @@ def _xfade_chain(clips: list[str], out: str) -> None:
         filters.append(
             f"{v_prev}[{i}:v]xfade=transition=fade:duration={d}:offset={offset}{v_out}"
         )
-        filters.append(f"{a_prev}[{i}:a]acrossfade=d={d}{a_out}")
+        filters.append(f"{a_prev}[{i}:a]acrossfade=d={d}:{_AUDIO_OVERLAP}{a_out}")
         v_prev, a_prev = v_out, a_out
 
     cmd = ["ffmpeg", "-y"]
@@ -359,40 +371,90 @@ def _xfade_chain(clips: list[str], out: str) -> None:
     subprocess.run(cmd, check=True, capture_output=True, timeout=timeout)
 
 
-def _hard_concat(paths: list[str], output_path: str) -> None:
-    """Concatenate normalised clips with hard cuts using stream copy.
+def _exact_length_filter(duration: float) -> str:
+    """Audio filter that pads with silence or trims to exactly ``duration`` s."""
+    return f"apad=whole_dur={duration:.6f},atrim=end={duration:.6f}"
 
-    All inputs are already normalised (same codec, resolution, fps, sample rate)
-    so stream copy is lossless and near-instant. A concat demuxer list file is
-    used rather than the filter_complex concat filter to avoid re-encoding.
+
+def _hard_concat(paths: list[str], output_path: str) -> None:
+    """Concatenate normalised clips with hard cuts.
+
+    The video is joined with the concat demuxer and stream copy (all inputs
+    share codec, size and fps, so this is lossless and fast). The audio is
+    decoded and joined with the concat filter, each clip's audio cut to its
+    own video length first. Stream-copying AAC through the concat demuxer
+    instead lets each clip's encoder padding pile up: on a six-cue Short the
+    narration of the last cue was heard 0.17 s after its picture.
     """
 
     list_file = output_path + ".concat_list.txt"
+    durations = [_video_stream_duration(p) for p in paths]
+    filters = [
+        f"[{i + 1}:a]{_exact_length_filter(d)}[a{i}]" for i, d in enumerate(durations)
+    ]
+    joined = "".join(f"[a{i}]" for i in range(len(paths)))
+    filters.append(f"{joined}concat=n={len(paths)}:v=0:a=1[a]")
     try:
         with open(list_file, "w", encoding="utf-8") as f:
             for p in paths:
                 f.write(ffmpeg_concat_line(p))
-        subprocess.run(
-            [
-                "ffmpeg",
-                "-y",
-                "-f",
-                "concat",
-                "-safe",
-                "0",
-                "-i",
-                list_file,
-                "-c",
-                "copy",
-                output_path,
-            ],
-            check=True,
-            capture_output=True,
-            timeout=300,
-        )
+        cmd = ["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", list_file]
+        for p in paths:
+            cmd += ["-i", p]
+        cmd += [
+            "-filter_complex",
+            ";".join(filters),
+            "-map",
+            "0:v",
+            "-map",
+            "[a]",
+            "-c:v",
+            "copy",
+            "-c:a",
+            "aac",
+            "-ar",
+            "48000",
+            output_path,
+        ]
+        subprocess.run(cmd, check=True, capture_output=True, timeout=300)
     finally:
         if os.path.exists(list_file):
             os.remove(list_file)
+
+
+def _video_stream_duration(path: str) -> float:
+    """Length of the first video stream (falls back to the container length).
+
+    The container length is the longer of video and audio, so it cannot be
+    used to cut the audio to the picture.
+    """
+    try:
+        result = subprocess.run(
+            [
+                "ffprobe",
+                "-v",
+                "error",
+                "-select_streams",
+                "v:0",
+                "-show_entries",
+                "stream=duration",
+                "-of",
+                "default=noprint_wrappers=1:nokey=1",
+                path,
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=30,
+        )
+        value = float(result.stdout.strip().splitlines()[0])
+        if value > 0:
+            return value
+    except (subprocess.SubprocessError, OSError, ValueError, IndexError):
+        pass
+    return _video_duration(path)
 
 
 def _video_duration(path: str) -> float:
@@ -531,7 +593,7 @@ def _has_audio_stream(path: str) -> bool:
 
 
 def _xfade_pair(a: str, b: str, out: str) -> None:
-    a_dur = _video_duration(a)
+    a_dur = _video_stream_duration(a)
     # If the first clip is at/under the xfade window (e.g. _video_duration hit
     # its 0.1s floor on unreadable metadata), a fixed 0.3s xfade would force
     # offset=0 and cross-dissolve the entire first section from frame one.
@@ -561,7 +623,7 @@ def _xfade_pair(a: str, b: str, out: str) -> None:
             (
                 f"[0:v][1:v]xfade=transition=fade:"
                 f"duration={xfade_dur}:offset={offset}[v];"
-                f"[0:a][1:a]acrossfade=d={xfade_dur}[a]"
+                f"[0:a][1:a]acrossfade=d={xfade_dur}:{_AUDIO_OVERLAP}[a]"
             ),
             "-map",
             "[v]",
