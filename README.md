@@ -473,7 +473,7 @@ manimgen "limits" --short --format misconception \
   --clicked "it is about what the function approaches, not what it equals"
 ```
 
-- `--captions` burns word captions into the final video, for watching with the sound off (`--short` only; with any other mode it is ignored with a warning). The words and their timing come from the narration's word timestamps, so it needs narration: with `tts.enabled: false` or silent sections it is skipped with a log line. To make it the default, set `shorts.captions.enabled: true` in `manimgen/config.yaml`. The text is bold white with a dark outline, 1 to 4 words at a time, centred just above the bottom 480 px that the Shorts interface covers; `shorts.captions.margin_bottom_px` (and `margin_left_px`, `margin_right_px`, `font_size_px`, `font`) move and size it. Captions are burned in a single extra encode of the finished video (ffmpeg's `subtitles` filter, `drawtext`, or PNG overlays when your ffmpeg has neither), re-applied on every run. The planned layout work will reserve a band for the captions so the animation never sits under them; until then the lowest part of the diagram can be close to the text.
+- `--captions` burns word captions into the final video, for watching with the sound off (`--short` only; with any other mode it is ignored with a warning). The words and their timing come from the narration's word timestamps, so it needs narration: with `tts.enabled: false` or silent sections it is skipped with a log line. To make it the default, set `shorts.captions.enabled: true` in `manimgen/config.yaml`. The text is bold white with a dark outline, 1 to 4 words at a time, centred just above the bottom 480 px that the Shorts interface covers; `shorts.captions.margin_bottom_px` (and `margin_left_px`, `margin_right_px`, `font_size_px`, `font`) move and size it. Captions are burned in a single extra encode of the finished video (ffmpeg's `subtitles` filter, `drawtext`, or PNG overlays when your ffmpeg has neither), re-applied on every run. With captions on, the Shorts layout kit keeps the strip they use (y -1.4 to -2.0) free of the diagram and its labels; without captions the diagram uses that strip too.
 - `--format` is one of `puzzle` (pose it and leave it open; the default), `misconception` (break a wrong belief), `proof` (one visual argument) or `worked` (one worked example). Rotate them across uploads.
 - `--confused` and `--clicked` are your own words about what tripped you up and what made it click. They become the hook and the reveal.
 - Copy `manimgen/voice_profile.example.md`, drop `.example` from the copy's name, and describe how you talk; the planner reads it so the script sounds like you. Your copy is git-ignored.
@@ -642,7 +642,12 @@ runs inside the `manimgl` process, where the position of every object is known.
 At the end of each `play()` and `wait()` it compares the bounding boxes of the
 visible text objects (`Text`, `MarkupText`, `Code`, `Tex`, `TexText`,
 `DecimalNumber`, `Integer`) and reports any two that overlap by at least 20%
-of the smaller one. It also reports text cut off by the frame edge and, in
+of the smaller one (two copies of one string count only when they sit in the
+same place), and any two separate texts less than 0.06 units apart
+("crowded"). Each `play()` is also sampled at 25%, 50% and 75% of its run, so
+text drawn over other text while it fades or moves is reported too
+("moving_overlap", when seen in at least two samples and gone by the end; a
+`FadeTransform` or morph between the two texts is left alone). It also reports text cut off by the frame edge and, in
 vertical shorts, text under the app's buttons or caption, and it nudges new
 text back inside the safe area in shorts. It costs no LLM call and changes nothing in the scene file;
 `run_manimgl` loads it through a `sitecustomize.py` on the child's

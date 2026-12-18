@@ -12,9 +12,11 @@ base class owns every placement decision, so the scene only says WHAT to show:
 
 Frame facts (verified by real 1080x1920 renders): the frame is 4.5 units wide
 and 8 tall. Text is only readable inside x -2.0..1.4, y -2.0..2.8 (the app draws
-over the right edge and the bottom). Burned-in captions sit at roughly y -1.5 to
--2.0, so the figure and its labels live in y -1.4..1.4 (labels may also use the
-free space above the figure) and never lower.
+over the right edge and the bottom). The figure and its labels use y -1.95..1.4
+(labels may also use the free space above the figure). Burned-in captions, when
+a run turns them on, sit at roughly y -1.5 to -2.0; the render then sets
+``MANIMGEN_CAPTION_BAND=1`` and the package ``__init__`` moves the bottom of the
+diagram band and the label area up to y -1.4 (see ``reserve_caption_band``).
 
 All motion is still ordinary ManimGL (``self.play(FadeIn(...))``). The kit only
 decides geometry and ordering.
@@ -38,8 +40,13 @@ from manimlib import *  # noqa: F403
 
 CX = -0.3  # centre line of the safe area
 SAFE = (-2.0, -2.0, 1.4, 2.8)  # where anything readable may be
-LABEL_AREA = (-2.0, -1.4, 1.4, 2.8)  # labels stay above the caption band
-DIAGRAM_BAND = (-2.0, -1.4, 1.4, 1.4)
+# The bottom edge reaches down to just above the app's title and channel strip
+# (y -2.0). It used to stop at -1.4 in every render, which left the lowest
+# quarter of the readable area empty in every Short without captions.
+LABEL_AREA = (-2.0, -1.95, 1.4, 2.8)
+DIAGRAM_BAND = (-2.0, -1.95, 1.4, 1.4)
+# With burned-in captions the strip below this stays free for them.
+CAPTION_TOP = -1.4
 HOOK_TOP = 2.75
 KEY_TOP = 1.9
 MAX_WIDTH = 3.3
@@ -59,7 +66,10 @@ TOL_CROSS = 0.05  # outline length inside the label, relative to its longest sid
 TOL_FILL = 0.12  # share of the label over a filled shape that is not its own
 INSIDE_FILL_MAX = 0.3  # a label goes inside a shape only if its fill is this faint
 SOLID_FILL = 0.02  # fill opacity above which a shape counts as filled
-CLEARANCE = 0.03  # labels keep this far from outlines and other text
+CLEARANCE = 0.03  # labels keep this far from outlines
+# Labels keep this far from other text. The render probe reports two texts
+# closer than 0.06 units as "crowded", so the kit stays clear of that.
+TEXT_GAP = 0.08
 
 TEXT_BASES = (StringMobject, DecimalNumber)
 NOT_TEXT = (Brace, Checkmark, Exmark)
@@ -359,13 +369,20 @@ def line_positions(ends, w, h, buff, prefer, diagram_center):
     return found
 
 
-def candidate_violations(cand, w, h, shapes, text_boxes, own, inside, area=LABEL_AREA):
+def reserved_band(band, caption_top=CAPTION_TOP):
+    """``band`` with its bottom edge raised to ``caption_top`` (captions on)."""
+    return (band[0], max(band[1], caption_top), band[2], band[3])
+
+
+def candidate_violations(cand, w, h, shapes, text_boxes, own, inside, area=None):
     """How badly a label centred at ``cand`` breaks each placement rule.
 
     ``shapes`` are dicts with ``polys``, ``fill`` and ``ident``; ``own`` holds
     the idents of the target's own shapes; ``inside`` is True when the label is
     meant to sit inside its target (its own fill is then not an obstacle).
     """
+    if area is None:
+        area = LABEL_AREA  # read at call time: the caption band can move it
     box = box_around(cand[0], cand[1], w, h)
     near = box_inflate(box, CLEARANCE)
     area_of_box = box_area(box)
@@ -373,7 +390,10 @@ def candidate_violations(cand, w, h, shapes, text_boxes, own, inside, area=LABEL
     over_text = 0.0
     for tb in text_boxes:
         over_text += (
-            box_overlap_area(near, box_inflate(tb, CLEARANCE / 2)) / area_of_box
+            box_overlap_area(
+                box_inflate(box, TEXT_GAP / 2), box_inflate(tb, TEXT_GAP / 2)
+            )
+            / area_of_box
         )
     crossing = 0.0
     over_fill = 0.0
@@ -824,7 +844,8 @@ class ShortScene(Scene):
     def diagram(self, *mobs, pad=0.4):
         """Group ``mobs``, scale them into the diagram band and centre them.
 
-        The band is x -2.0..1.4, y -1.4..1.4. ``pad`` (a number, or a
+        The band is x -2.0..1.4, y -1.95..1.4 (-1.4..1.4 when the run burns
+        in captions). ``pad`` (a number, or a
         (left, bottom, right, top) tuple) keeps that much room free inside the
         band for labels outside the shapes; pass 0 when every label goes inside
         a shape. Shapes only: Text and Tex belong to :meth:`label`, because text

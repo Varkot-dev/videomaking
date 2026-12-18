@@ -180,6 +180,23 @@ def is_short() -> bool:
     return _video_format == "short"
 
 
+_captions = False
+
+
+def set_captions(enabled: bool) -> None:
+    """Record that this run burns captions into its Short (cli --captions).
+
+    Renders then keep the caption strip free (``scenekit`` CAPTION_BAND_ENV).
+    """
+    global _captions
+    _captions = bool(enabled)
+
+
+def captions_reserved() -> bool:
+    """True when this run is a Short with burned-in captions."""
+    return _captions and is_short()
+
+
 def render_resolution(draft: bool | None = None) -> str:
     """Return resolution string, e.g. '1920x1080' (1080x1920 for a short)."""
     small = _use_draft(draft)

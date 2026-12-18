@@ -166,18 +166,120 @@ def test_ancestor_and_descendant_are_never_a_pair():
     assert probe.overlapping_pairs([parent, child]) == []
 
 
-def test_same_string_is_ignored():
+def test_same_string_in_the_same_place_is_ignored():
+    # A copy fading into its replacement: one text on screen.
     items = [_item("x = 1", (0, 0, 2, 1), 1), _item(" x  = 1", (0, 0, 2, 1), 2)]
     assert probe.overlapping_pairs(items) == []
 
 
-def test_tiny_overlap_is_ignored_even_if_fraction_is_high():
-    # Two tiny glyph boxes fully overlapping, but with negligible area.
+def test_same_string_drawn_half_over_itself_is_reported():
+    # The benchmark's "$100" stamped over "$100": same words, visibly doubled.
+    items = [_item("$100", (0, 0, 1, 0.4), 1), _item("$100", (0.4, 0.1, 1.4, 0.5), 2)]
+    assert len(probe.overlapping_pairs(items)) == 1
+
+
+def test_tiny_grazing_overlap_is_ignored():
+    # Neighbouring glyph boxes that touch by a sliver: small area, low share.
+    items = [
+        _item("a", (0, 0, 1.0, 0.3), 1),
+        _item("b", (0.9, 0.0, 1.9, 0.3), 2),
+    ]
+    assert probe.overlapping_pairs(items, threshold=0.05, min_area=0.05) == []
+
+
+def test_two_short_labels_on_top_of_each_other_are_reported():
+    # "a" drawn over "b": the area is tiny but the labels cover each other.
     items = [
         _item("a", (0, 0, 0.1, 0.1), 1),
         _item("b", (0, 0, 0.1, 0.1), 2),
     ]
-    assert probe.overlapping_pairs(items, min_area=0.02) == []
+    assert len(probe.overlapping_pairs(items, min_area=0.02)) == 1
+
+
+# ---------------------------------------------------------------------------
+# Spacing ("crowded") and mid-animation ("moving_overlap")
+# ---------------------------------------------------------------------------
+
+
+def test_box_gap():
+    assert probe.box_gap((0, 0, 1, 1), (1.5, 0, 2, 1)) == pytest.approx(0.5)
+    assert probe.box_gap((0, 0, 1, 1), (0.5, 0.5, 2, 2)) == 0.0
+    assert probe.box_gap((0, 0, 1, 1), (1.3, 1.4, 2, 2)) == pytest.approx(0.5)
+
+
+def test_texts_that_nearly_touch_are_crowded():
+    # The benchmark's stacked "+2" labels: 0.02 units apart.
+    items = [_item("+2", (0, 0, 0.3, 0.2), 1), _item("+2", (0, 0.22, 0.3, 0.42), 2)]
+    found = probe.crowded_pairs(items)
+    assert len(found) == 1 and found[0][2] == pytest.approx(0.02)
+
+
+def test_texts_with_room_between_are_not_crowded():
+    items = [_item("a", (0, 0, 1, 0.3), 1), _item("b", (0, 0.45, 1, 0.75), 2)]
+    assert probe.crowded_pairs(items) == []
+
+
+def test_texts_of_one_group_are_never_crowded():
+    # An equation built from parts and arranged tightly on purpose.
+    items = [
+        _item("x", (0, 0, 0.2, 0.2), 2, ancestors=(1,)),
+        _item("=", (0.22, 0, 0.4, 0.2), 3, ancestors=(1,)),
+    ]
+    assert probe.crowded_pairs(items) == []
+
+
+def test_overlapping_texts_are_left_to_the_overlap_check():
+    items = [_item("a", (0, 0, 1, 1), 1), _item("b", (0.5, 0, 1.5, 1), 2)]
+    assert probe.crowded_pairs(items) == []
+
+
+def _never(a, b):
+    return False
+
+
+def test_ghosting_during_a_crossfade_is_a_moving_overlap():
+    # Old text fading out while new text fades in at the same spot: both are
+    # visible in every sample, and only the new one is left at the end.
+    old = _item("$75", (0, 0, 1, 0.4), 1)
+    new = _item("back to the start?", (0.2, 0, 2.5, 0.4), 2)
+    found = probe.moving_pairs([[old, new]] * 3, [new], _never)
+    assert len(found) == 1
+
+
+def test_a_brief_pass_through_is_not_reported():
+    a = _item("a", (0, 0, 1, 1), 1)
+    b = _item("b", (0, 0, 1, 1), 2)
+    b_away = _item("b", (3, 3, 4, 4), 2)
+    samples = [[a, b_away], [a, b], [a, b_away]]
+    assert probe.moving_pairs(samples, [a, b_away], _never) == []
+
+
+def test_an_overlap_still_there_at_the_end_is_left_to_the_settled_check():
+    a = _item("a", (0, 0, 1, 1), 1)
+    b = _item("b", (0, 0, 1, 1), 2)
+    assert probe.moving_pairs([[a, b]] * 3, [a, b], _never) == []
+
+
+def test_texts_blended_by_one_animation_are_not_reported():
+    # FadeTransform(old, new) blends the two on purpose.
+    a = _item("old", (0, 0, 1, 1), 1)
+    b = _item("new", (0, 0, 1, 1), 2)
+    found = probe.moving_pairs([[a, b]] * 3, [b], lambda x, y: True)
+    assert found == []
+
+
+def test_a_pair_is_one_defect_whether_seen_settled_or_moving():
+    rec = probe.OverlapRecorder()
+    rec._add(probe.Finding(1.0, "a", "b", 0.5))
+    rec._add(probe.Finding(2.0, "b", "a", 0.5, kind="moving_overlap"))
+    assert len(rec.findings) == 1
+
+
+def test_crowded_findings_are_recorded():
+    rec = probe.OverlapRecorder()
+    items = [_item("+2", (0, 0, 0.3, 0.2), 1), _item("-2", (0, 0.22, 0.3, 0.42), 2)]
+    rec.observe_crowded(3.0, items)
+    assert [f.kind for f in rec.findings] == ["crowded"]
 
 
 # ---------------------------------------------------------------------------
@@ -422,6 +524,57 @@ def test_patch_wraps_scene_and_writes_the_report(clean_state, tmp_path):
     assert {data["findings"][0]["a"], data["findings"][0]["b"]} == {"alpha", "beta"}
 
 
+class FakeFade:
+    """Fades its text from ``start`` to ``end`` opacity; records progress."""
+
+    def __init__(self, mob, start, end, log):
+        self.mobject = mob
+        self.start, self.end = start, end
+        self.run_time = 1.0
+        self.log = log
+
+    def interpolate(self, alpha):
+        self.log.append(alpha)
+        self.mobject._opacity = self.start + (self.end - self.start) * alpha
+
+
+def test_begin_samples_mid_animation_and_restores_the_start(clean_state, tmp_path):
+    clean_state["path"] = str(tmp_path / "r.json")
+
+    class Scene:
+        def __init__(self):
+            self.old = Text("old line", (0, 0, 2, 0.4))
+            self.new = Text("new line", (0.3, 0, 2.3, 0.4), opacity=0.0)
+            self.mobjects = [self.old, self.new]
+            self.frame = Frame()
+            self.time = 2.0
+
+        def post_play(self):
+            pass
+
+        def tear_down(self):
+            pass
+
+        def begin_animations(self, animations):
+            for anim in animations:
+                anim.interpolate(0.0)
+
+    module = types.SimpleNamespace(Scene=Scene)
+    probe.patch_scene_module(module)
+    scene = Scene()
+    log_out, log_in = [], []
+    fades = [
+        FakeFade(scene.old, 1.0, 0.0, log_out),
+        FakeFade(scene.new, 0.0, 1.0, log_in),
+    ]
+    scene.begin_animations(fades)
+    # Sampled in between, then put back to the start for the real play.
+    assert 0.5 in log_out and log_out[-1] == 0.0 and log_in[-1] == 0.0
+    assert scene.old._opacity == 1.0 and scene.new._opacity == 0.0
+    kinds = [f.kind for f in clean_state["recorder"].findings]
+    assert kinds == ["moving_overlap"]
+
+
 def test_report_write_failure_is_swallowed(clean_state, tmp_path):
     clean_state["path"] = str(tmp_path / "missing_dir" / "r.json")
     probe.write_report()  # must not raise
@@ -500,6 +653,17 @@ def test_issue_line_names_both_texts_time_and_a_fix():
     assert line.startswith("OVERLAP:")
     assert "'a'" in line and "'b'" in line and "t=6.6s" in line
     assert "next_to" in line
+
+
+def test_issue_lines_for_spacing_and_mid_animation_overlaps():
+    crowded = overlap_report.format_issue(
+        overlap_report.Overlap(3.0, "+2", "-2", 0.02, kind="crowded")
+    )
+    assert "nearly touches" in crowded and "buff=0.15" in crowded
+    moving = overlap_report.format_issue(
+        overlap_report.Overlap(5.0, "$75", "back", 0.6, kind="moving_overlap")
+    )
+    assert "while an animation runs" in moving and "own self.play" in moving
 
 
 def test_probe_can_be_disabled(monkeypatch):

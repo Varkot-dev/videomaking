@@ -175,6 +175,22 @@ def format_issue(overlap: Overlap) -> str:
             "text outside the scaled group at font_size 22 or larger "
             "(self.label(...) in a ShortScene does this)."
         )
+    if overlap.kind == "crowded":
+        return (
+            f"{ISSUE_PREFIX} text {overlap.a!r} nearly touches {overlap.b!r} at "
+            f"t={overlap.time:.1f}s (a gap of {overlap.fraction:.2f} units), so "
+            "the two read as one. Leave at least 0.15 units between separate "
+            "texts (next_to(..., buff=0.15) or more), or group them on purpose "
+            "with VGroup(...).arrange(...)."
+        )
+    if overlap.kind == "moving_overlap":
+        return (
+            f"{ISSUE_PREFIX} text {overlap.a!r} is drawn over {overlap.b!r} "
+            f"while an animation runs around t={overlap.time:.1f}s (it is clear "
+            "again by the end of that animation). Fade the old text out in its "
+            "own self.play(...) before the new text fades in at the same place, "
+            "or move it along a path that does not cross other text."
+        )
     if overlap.kind == "on_shape":
         return (
             f"{ISSUE_PREFIX} text {overlap.a!r} is drawn on top of the outline "
