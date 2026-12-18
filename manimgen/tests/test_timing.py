@@ -28,7 +28,10 @@ def test_section_records_a_call():
     (entry,) = t.entries()
     assert entry["step"] == "narration"
     assert entry["label"] == "section_01"
-    assert entry["seconds"] >= 0.02
+    # time.monotonic() ticks in about 15.6 ms steps on Windows, so a 20 ms
+    # sleep can read as 15 ms there; allow one tick of the clock.
+    tick = time.get_clock_info("monotonic").resolution
+    assert entry["seconds"] >= 0.02 - tick
 
 
 def test_section_records_even_when_the_body_raises():
