@@ -230,6 +230,23 @@ def draft_scene_timeout(scene_path: str) -> float:
 
 
 @timing.timed_render
+def with_private_tmpdir(env: dict[str, str], tmp_dir: str) -> dict[str, str]:
+    """Return ``env`` with every temp-folder variable pointing at ``tmp_dir``.
+
+    manimgl writes each Text's SVG to ``<tempdir>/<hash of the text>.svg``,
+    reads it back and deletes it. Two renders running at once that draw the
+    same text share that file, and one deletes it before the other reads it
+    ("No such file or directory: .../<hash>.svg"). Measured on the 10-topic
+    bench (Dec 2026): in 9 of 9 topics where both Short drafts rendered, one
+    draft died this way. A folder per render removes the collision. manimgl's
+    Tex cache lives in its cache folder, not the temp folder, so it is kept.
+    """
+    env = dict(env)
+    for name in ("TMPDIR", "TEMP", "TMP"):
+        env[name] = tmp_dir
+    return env
+
+
 def run_manimgl(
     scene_path: str,
     class_name: str,
@@ -283,7 +300,10 @@ def run_manimgl(
     # Freshness floor: a video older than this cannot be this render's output,
     # so a stale file from an earlier attempt is never mistaken for it.
     started_at = _render_floor()
-    env = with_package_path(with_utf8_io(get_render_env()))
+    child_tmp = tempfile.mkdtemp(prefix="manimgen_render_")
+    env = with_private_tmpdir(
+        with_package_path(with_utf8_io(get_render_env())), child_tmp
+    )
     env.pop(DRY_RUN_ENV, None)
     if dry_run:
         env[DRY_RUN_ENV] = "1"
@@ -315,6 +335,7 @@ def run_manimgl(
                 # earlier render of this class is removed, never re-read.
                 overlap_report.save_sidecar(video, report_path)
     finally:
+        shutil.rmtree(child_tmp, ignore_errors=True)
         if probe_dir:
             shutil.rmtree(probe_dir, ignore_errors=True)
         if dry_dir:
