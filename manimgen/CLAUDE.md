@@ -215,7 +215,7 @@ python3 -m pytest -q
 
 ## Story Planner (series from whole PDFs)
 
-`python -m manimgen.planner.story LECTURE.pdf --out DIR --plan-only` reads every page (no character or page cap), maps it into concept cards (pass A, slices in parallel), finds the central question, question chain, episode cut and study appendix (pass B, `DIR/outline.md`), then writes one beat sheet per episode (pass C), audits it for circular logic and craft problems and rewrites it once if needed. Each episode is emitted as a normal storyboard (`DIR/episode_NN.json`); `--install N` copies it to the plan cache and `manimgen --resume` renders it. Every stage is cached in `DIR`; edit `story.json` and run with `--redo beats` to re-plan episodes from your outline. Prompts: `planner/prompts/story_*.md`, with the shared craft rules in `story_craft_rules.md`.
+`python -m manimgen.planner.story LECTURE.pdf --out DIR --plan-only` reads every page (no character or page cap), maps it into concept cards (pass A, slices in parallel), finds the central question, question chain, episode cut and study appendix (pass B, written to the outline file in DIR), then writes one beat sheet per episode (pass C), audits it for circular logic and craft problems and rewrites it once if needed. Each episode is emitted as a normal storyboard file in DIR; `--install N` copies it to the plan cache and `manimgen --resume` renders it. Every stage is cached in `DIR`; edit the story file there and run with `--redo beats` to re-plan episodes from your outline. Prompts: `planner/prompts/story_*.md`, with the shared craft rules in `story_craft_rules.md`.
 
 ## Vertical shorts mode (`--short`)
 
