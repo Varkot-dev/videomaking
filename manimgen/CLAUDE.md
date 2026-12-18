@@ -328,6 +328,10 @@ With preflight on (the default, see "Visual validation"), a scene is dry-run bef
 
 After every fix, the file is **always reloaded from disk** — previously a bug caused the LLM fix to be silently discarded.
 
+**Auto-fixes do no harm.** Every auto-fix (codeguard's rewrites, the timing auto-fix, the error-aware local fixes) is kept only if it adds no finding to the pipeline's own checks (`codeguard.check_failures`: compile, `validate_scene_code`, unknown names, the safety gate); otherwise the code as it was before the fix is kept (`codeguard.guard_fix`, logged as `autofix_discarded`). If an error comes back after an LLM fix, and auto-fixes had changed that fix, the loop renders the model's answer exactly as written once, with no auto-fixes for the rest of the section (`codeguard.precheck_file`). Reason: 7 of 8 fallbacks in the saved run history (May and Nov 2026) were caused by auto-fixers breaking code that would have rendered (a duplicate `color=` kwarg; a `self.wait` inserted at column 0).
+
+**Fallback card.** When everything fails, `fallback.py` shows the section title and its narration as up to four bullet points (first three sentences and the last), revealed one at a time over the narration's length, instead of a static title card.
+
 `SceneErrorType` enum classifies errors for targeted guidance: `PRECHECK_VGROUP`, `SYNTAX`, `IMPORT`, `ATTRIBUTE`, `TYPE`, `RUNTIME`, `TIMING`, `SAFETY_GATE`, `TIMEOUT`.
 
 ### 6. Visual validation (two-tier)

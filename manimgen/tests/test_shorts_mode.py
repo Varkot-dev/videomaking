@@ -130,7 +130,7 @@ class TestFallbackCard:
         assert inspect_scene_code(code).ok
         assert "set_width(3.3)" in code and "to_edge" not in code
 
-    def test_landscape_card_is_unchanged(self):
+    def test_landscape_card_keeps_title_at_top(self):
         code = fallback._fallback_code(
             "XFallbackScene", "01", "A title", "A subtitle", 5
         )

@@ -2052,6 +2052,58 @@ def _shadow_log_invalid_kwargs(code: str) -> list:
     return flagged
 
 
+def check_failures(code: str) -> set[str]:
+    """The pipeline's blocking findings for ``code``, as a set of normalised strings.
+
+    The same checks a scene must pass before it is rendered: compile, the
+    banned-pattern and invariant checks (``validate_scene_code``), unknown
+    names, and the scene safety gate. Numbers are blanked so that a finding
+    that only moved to another line compares equal. No logging, no I/O.
+    """
+    from manimgen.validator.scene_ast_gate import inspect_scene_code
+
+    findings = list(validate_scene_code(code))
+    findings.extend(f"unknown name {n}" for n in _shadow_log_unknown_symbols(code))
+    gate = inspect_scene_code(code)
+    if not gate.ok:
+        findings.extend(f"gate: {f}" for f in gate.findings)
+    return {re.sub(r"\d+", "#", f) for f in findings}
+
+
+def fix_does_harm(before: str, after: str) -> list[str]:
+    """Findings ``after`` has that ``before`` did not (empty when the fix is safe).
+
+    "Do no harm" rule for every auto-fix: a rewrite may only remove findings,
+    never add one. Two fallbacks in five real runs came from rewrites that
+    turned code that would have rendered into code the pipeline itself then
+    rejected (a duplicate ``color=`` kwarg; a ``self.wait`` written at column
+    0, outside the class).
+    """
+    if after == before:
+        return []
+    return sorted(check_failures(after) - check_failures(before))
+
+
+def guard_fix(before: str, after: str, label: str) -> str:
+    """Return ``after`` unless it adds a finding, else ``before`` (logged)."""
+    harm = fix_does_harm(before, after)
+    if not harm:
+        return after
+    import logging
+
+    logging.getLogger(__name__).warning(
+        "[codeguard] %s discarded: it added %d finding(s): %s",
+        label,
+        len(harm),
+        "; ".join(harm),
+    )
+    print(f"[codeguard] {label} discarded, it added: {'; '.join(harm)}")
+    from manimgen.validator.evidence_log import log_event
+
+    log_event("autofix_discarded", fixer=label, added=harm)
+    return before
+
+
 def precheck_and_autofix(code: str) -> str:
     """Apply all known auto-fixes to a code string and return the fixed code.
 
@@ -2096,6 +2148,8 @@ def _precheck_and_autofix_verbose(code: str) -> tuple[str, list[str]]:
                 f"stripped invalid kwarg {cls}(...{kw}=)" for cls, kw in removed
             ]
 
+    if applied_fixes and guard_fix(code, fixed, "codeguard auto-fix") is code:
+        return code, []
     if applied_fixes:
         import logging
 
@@ -2103,12 +2157,25 @@ def _precheck_and_autofix_verbose(code: str) -> tuple[str, list[str]]:
     return fixed, applied_fixes
 
 
-def precheck_and_autofix_file(scene_path: str) -> dict[str, Any]:
-    """Read a scene file, apply auto-fixes, write back, return result dict."""
+def precheck_file(scene_path: str) -> dict[str, Any]:
+    """Validate a scene file as written, with no auto-fixes (same result dict)."""
+    return precheck_and_autofix_file(scene_path, autofix=False)
+
+
+def precheck_and_autofix_file(scene_path: str, autofix: bool = True) -> dict[str, Any]:
+    """Read a scene file, apply auto-fixes, write back, return result dict.
+
+    Auto-fixes that would add a finding are discarded (see ``guard_fix``).
+    ``autofix=False`` only validates: the retry loop uses it for one attempt
+    when an error survives an LLM fix, in case a fixer is the cause.
+    """
     with open(scene_path, encoding="utf-8") as f:
         code = f.read()
 
-    fixed, applied_fixes = _precheck_and_autofix_verbose(code)
+    if autofix:
+        fixed, applied_fixes = _precheck_and_autofix_verbose(code)
+    else:
+        fixed, applied_fixes = code, []
     if fixed != code:
         with open(scene_path, "w", encoding="utf-8") as f:
             f.write(fixed)
