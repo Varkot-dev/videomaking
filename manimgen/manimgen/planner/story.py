@@ -79,6 +79,9 @@ _BANNED_PHRASES = (
     "to summarize",
     "we will now",
     "as we can see",
+    "the source says",
+    "the source tells us",
+    "the slides say",
 )
 
 _DEFAULT_JOBS = 3
@@ -488,6 +491,7 @@ def _episode_message(
         f"Central question: {story['central_question']}",
         f"Series payoff: {story.get('payoff', '')}",
         f"Visual language: {json.dumps(story.get('visual_language') or {})}",
+        f"Running example (reuse these numbers): {story.get('running_example', '')}",
         "",
         "Episodes: " + " | ".join(f"{e['number']}. {e['title']}" for e in eps),
         "",
@@ -552,13 +556,32 @@ def _must_fix(audit: dict) -> list[dict]:
     ]
 
 
-def write_episode(story: dict, ep: dict, cards: list[dict], pages: list[dict]) -> dict:
-    """Pass C for one episode: beat sheet, audit, at most one rewrite.
+_MAX_REWRITES = 2
 
-    The rewrite happens when the audit finds a ``must_fix`` problem (circular
+
+def _rewrite_notes(must: list[dict], lint: list[str]) -> str:
+    notes = [
+        f"- [{i.get('kind')}] {i.get('beat')}: {i.get('problem')} Fix: {i.get('fix')}"
+        for i in must
+    ]
+    notes += [f"- [craft] {x}" for x in lint]
+    return "\n".join(notes)
+
+
+def write_episode(
+    story: dict,
+    ep: dict,
+    cards: list[dict],
+    pages: list[dict],
+    max_rewrites: int = _MAX_REWRITES,
+) -> dict:
+    """Pass C for one episode: beat sheet, audit, up to ``max_rewrites`` rewrites.
+
+    A rewrite happens while the audit finds a ``must_fix`` problem (circular
     logic, result before reason, misleading hook, factual error) or the
-    deterministic lint finds a craft problem. The rewrite is kept only if it
-    does not make things worse.
+    deterministic lint finds a craft problem. Each rewrite sees the current
+    best sheet and its problems, and is kept only if it has fewer must-fix
+    plus lint problems; a rewrite that is not better ends the loop.
     """
     final = ep["number"] == len(story["episodes"])
     context = _episode_message(story, ep, cards, pages)
@@ -567,18 +590,15 @@ def write_episode(story: dict, ep: dict, cards: list[dict], pages: list[dict]) -
     lint = lint_beats(sheet["beats"], final)
     audit = _audit(sheet, context)
     must = _must_fix(audit)
-    revised = False
-    if must or lint:
-        notes = [
-            f"- [{i.get('kind')}] {i.get('beat')}: {i.get('problem')} Fix: {i.get('fix')}"
-            for i in must
-        ]
-        notes += [f"- [craft] {x}" for x in lint]
+    rewrites = 0
+    history = [len(must) + len(lint)]
+    while (must or lint) and rewrites < max_rewrites:
         retry_user = (
-            f"{context}\n\nYour first beat sheet is below. A reviewer found these problems; "
-            "fix every one and return the complete corrected beat sheet.\n"
-            + "\n".join(notes)
-            + f"\n\n--- FIRST BEAT SHEET ---\n{json.dumps(sheet, indent=1)}"
+            f"{context}\n\nYour current beat sheet is below. A reviewer found these "
+            "problems; fix every one, without introducing new ones, and return the "
+            "complete corrected beat sheet.\n"
+            + _rewrite_notes(must, lint)
+            + f"\n\n--- CURRENT BEAT SHEET ---\n{json.dumps(sheet, indent=1)}"
         )
         try:
             candidate = _chat_json(
@@ -586,21 +606,44 @@ def write_episode(story: dict, ep: dict, cards: list[dict], pages: list[dict]) -
             )
         except ValueError as e:
             logger.warning(
-                "[story] episode %d rewrite failed (%s); keeping the first draft",
+                "[story] episode %d rewrite failed (%s); keeping the best draft",
                 ep["number"],
                 e,
             )
-            candidate = None
-        if candidate is not None:
-            new_lint = lint_beats(candidate["beats"], final)
-            new_audit = _audit(candidate, context)
-            if len(_must_fix(new_audit)) + len(new_lint) <= len(must) + len(lint):
-                sheet, lint, audit, revised = candidate, new_lint, new_audit, True
+            break
+        new_lint = lint_beats(candidate["beats"], final)
+        new_audit = _audit(candidate, context)
+        new_must = _must_fix(new_audit)
+        score = len(new_must) + len(new_lint)
+        history.append(score)
+        if score >= len(must) + len(lint):
+            logger.warning(
+                "[story] episode %d rewrite %d not better (%d problems vs %d); "
+                "keeping the earlier draft",
+                ep["number"],
+                rewrites + 1,
+                score,
+                len(must) + len(lint),
+            )
+            break
+        sheet, lint, audit, must = candidate, new_lint, new_audit, new_must
+        rewrites += 1
+    if must or lint:
+        logger.warning(
+            "[story] episode %d still has %d must-fix and %d craft problem(s); "
+            "review its beat sheet before rendering",
+            ep["number"],
+            len(must),
+            len(lint),
+        )
     sheet["checks"] = {
         "lint": lint,
         "audit": audit.get("issues") or [],
         "verdict": audit.get("verdict", ""),
-        "revised": revised,
+        "revised": rewrites > 0,
+        "rewrites": rewrites,
+        "problem_history": history,
+        "must_fix_left": len(must),
     }
     return sheet
 
@@ -753,7 +796,11 @@ def episode_markdown(plan: dict) -> str:
         ]
     checks = st.get("checks") or {}
     out += ["", "## Checks", ""]
-    out.append(f"- Rewritten after audit: {'yes' if checks.get('revised') else 'no'}")
+    out.append(
+        f"- Rewrites after audit: {checks.get('rewrites', int(bool(checks.get('revised'))))}"
+        f", problems per draft: {checks.get('problem_history', '-')}"
+    )
+    out.append(f"- Must-fix issues left: {checks.get('must_fix_left', '-')}")
     for x in checks.get("lint") or []:
         out.append(f"- Craft: {x}")
     for i in checks.get("audit") or []:
@@ -809,6 +856,7 @@ def plan_series(
     audience: str = "",
     redo: str | None = None,
     jobs: int = _DEFAULT_JOBS,
+    max_rewrites: int = _MAX_REWRITES,
 ) -> dict:
     """Run the passes, reusing every cached stage that is still valid.
 
@@ -895,7 +943,7 @@ def plan_series(
         sb_path = os.path.join(out_dir, f"episode_{n:02d}.json")
         if redo_from > 2 and os.path.isfile(sb_path):
             return n, _load(sb_path)
-        sheet = write_episode(story, ep, cards, pages)
+        sheet = write_episode(story, ep, cards, pages, max_rewrites=max_rewrites)
         _dump(os.path.join(out_dir, f"episode_{n:02d}.beats.json"), sheet)
         plan = to_storyboard(story, ep, sheet)
         _dump(sb_path, plan)
@@ -957,6 +1005,12 @@ def main(argv: list[str] | None = None) -> int:
         "--jobs", type=int, default=_DEFAULT_JOBS, help="Parallel LLM calls"
     )
     parser.add_argument(
+        "--max-rewrites",
+        type=int,
+        default=_MAX_REWRITES,
+        help="Rewrites per episode while the audit finds must-fix problems",
+    )
+    parser.add_argument(
         "--install",
         type=int,
         metavar="N",
@@ -983,6 +1037,7 @@ def main(argv: list[str] | None = None) -> int:
         audience=args.audience,
         redo=args.redo,
         jobs=args.jobs,
+        max_rewrites=args.max_rewrites,
     )
     story = summary["story"]
     print(f"\n{story.get('series_title', '')}: {len(story['episodes'])} episode(s)")

@@ -31,6 +31,9 @@ that makes the answer feel inevitable. Find that.
    derivations, plug-and-chug examples) belongs there; the videos stay short.
 6. Choose one **visual language** for the whole series: what each color
    means, and the recurring objects that persist and evolve across episodes.
+7. Choose one **running example**: one concrete case with fixed numbers
+   (taken from the source where possible) that every episode reuses, so the
+   numbers the viewer sees stay consistent across the series.
 
 ## Output
 
@@ -71,7 +74,8 @@ Return ONLY a JSON object:
     "recurring_objects": [
       {"name": "voltage-vs-time plot", "description": "Axes with the 9 V asymptote dashed", "first_episode": 1}
     ]
-  }
+  },
+  "running_example": "9 V battery, R = 1 kOhm, C = 1 mF, so RC = 1 s; capacitor starts empty."
 }
 ```
 

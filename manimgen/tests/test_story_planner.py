@@ -359,6 +359,58 @@ def test_clean_episode_is_not_rewritten(fake):
     assert "page 3 text" not in fake.calls[0]["user"]
 
 
+def test_rewrites_continue_until_clean(monkeypatch):
+    must = {
+        "issues": [
+            {
+                "beat": "beat_02",
+                "kind": "factual",
+                "severity": "must_fix",
+                "problem": "p",
+                "fix": "f",
+            }
+        ]
+    }
+    two = {"issues": [must["issues"][0], dict(must["issues"][0], beat="beat_03")]}
+    fake = FakeLLM(beats=[_good_beats()] * 3, audits=[two, must, {"issues": []}])
+    monkeypatch.setattr(st, "chat", fake)
+    story, cards, pages = _story_and_cards()
+    sheet = st.write_episode(story, story["episodes"][0], cards, pages)
+    assert sheet["checks"]["rewrites"] == 2
+    assert sheet["checks"]["problem_history"] == [2, 1, 0]
+    assert sheet["checks"]["must_fix_left"] == 0
+
+
+def test_rewrites_stop_at_the_limit(monkeypatch):
+    must = {
+        "issues": [
+            {
+                "beat": "beat_02",
+                "kind": "factual",
+                "severity": "must_fix",
+                "problem": "p",
+                "fix": "f",
+            }
+        ]
+    }
+    three = {"issues": [dict(must["issues"][0], beat=f"beat_0{i}") for i in (2, 3, 4)]}
+    two = {"issues": three["issues"][:2]}
+    fake = FakeLLM(beats=[_good_beats()] * 3, audits=[three, two, must])
+    monkeypatch.setattr(st, "chat", fake)
+    story, cards, pages = _story_and_cards()
+    sheet = st.write_episode(story, story["episodes"][0], cards, pages, max_rewrites=1)
+    assert sheet["checks"]["rewrites"] == 1 and sheet["checks"]["must_fix_left"] == 2
+    assert [c["role"] for c in fake.calls].count("story_beats") == 2
+
+
+def test_lint_rejects_appeals_to_the_source():
+    beats = _good_beats()
+    beats[3]["narration"] = (
+        "The source tells us drift is unchanged. [CUE] So the arrows keep their length here."
+    )
+    assert any("the source tells us" in i for i in st.lint_beats(beats))
+
+
 def test_worse_rewrite_is_discarded(monkeypatch):
     bad = _good_beats()
     bad[0]["role"] = "formalize"

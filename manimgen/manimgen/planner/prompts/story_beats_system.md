@@ -22,8 +22,9 @@ Every beat has exactly one role:
   Only after an `intuition` beat for the same idea.
 - `payoff`: the episode's answer clicking into place. Exactly one per episode,
   near the end.
-- `breathe`: the payoff seen from a second angle, or a pause on a result. No
-  new ideas.
+- `breathe`: at most two sentences: hold on the payoff picture, or show it
+  from one new angle (a limit case, a sanity check with a number). Never a
+  restatement of earlier beats.
 - `cliffhanger`: the last beat. Poses the next question. Never a summary.
 
 ## Output
@@ -89,9 +90,30 @@ Return ONLY a JSON object:
 - Beat 1 is the `hook`; the last beat is the `cliffhanger` (or, for the final
   episode, the `payoff` followed by an optional `cliffhanger` pointing beyond
   the source). Exactly one `payoff` beat.
-- Concrete numbers from the cards appear before the general formula.
-- Every claim a beat states as true is either argued for in an earlier beat
-  of this episode, established in an earlier episode, or explicitly labeled
-  as "the source tells us" or "we will take this as given".
+- **Open on the question, not on a recap.** From episode 2 on, the first two
+  sentences of beat 1 pick up the previous episode's cliffhanger as a question.
+  No numbers, formulas or summaries before the question is asked.
+- **The payoff is new.** The payoff beat delivers the click in its own
+  sentence; it must not list or re-derive what earlier beats showed. Put the
+  click in the payoff beat, not earlier.
+- **The cliffhanger is open.** Earlier beats must not already answer the
+  question the cliffhanger asks.
+- Concrete numbers from the cards appear before the general formula. Use the
+  series' running example (same material, same numbers) whenever you need
+  numbers; introduce a different example only when the running one cannot
+  show the point, and say so.
+- **Give reasons, not citations.** Every claim a beat states as true is argued
+  for in an earlier beat, established in an earlier episode, or given a one
+  sentence physical reason right where it is used. If a fact truly has to be
+  taken on trust, say once "we will take this on trust for now". Never write
+  "the source says", "the source tells us" or "the slides say" in narration.
+- **Honest cartoons.** A scaled-down picture must not contradict the numbers
+  in the narration (no crossing fraction above one, no ratio drawn the wrong
+  way). If it is not to scale, the narration says so.
+- **Colours come only from the visual language.** Use its colours only for
+  what they mean there; anything else (highlights, boxes, question marks) is
+  WHITE or GREY.
+- Name the assumption (for example the depletion approximation) the first time
+  a result depends on it.
 - Stay faithful to the source text you are given. Do not invent results.
 - Return ONLY the JSON.
