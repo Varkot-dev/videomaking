@@ -581,7 +581,9 @@ def write_episode(
     logic, result before reason, misleading hook, factual error) or the
     deterministic lint finds a craft problem. Each rewrite sees the current
     best sheet and its problems, and is kept only if it has fewer must-fix
-    plus lint problems; a rewrite that is not better ends the loop.
+    plus lint problems. A rewrite that is not better is dropped and the next
+    attempt starts again from the best sheet (audits are noisy, so one bad
+    rewrite says little).
     """
     final = ep["number"] == len(story["episodes"])
     context = _episode_message(story, ep, cards, pages)
@@ -591,8 +593,10 @@ def write_episode(
     audit = _audit(sheet, context)
     must = _must_fix(audit)
     rewrites = 0
+    attempts = 0
     history = [len(must) + len(lint)]
-    while (must or lint) and rewrites < max_rewrites:
+    while (must or lint) and attempts < max_rewrites:
+        attempts += 1
         retry_user = (
             f"{context}\n\nYour current beat sheet is below. A reviewer found these "
             "problems; fix every one, without introducing new ones, and return the "
@@ -621,11 +625,11 @@ def write_episode(
                 "[story] episode %d rewrite %d not better (%d problems vs %d); "
                 "keeping the earlier draft",
                 ep["number"],
-                rewrites + 1,
+                attempts,
                 score,
                 len(must) + len(lint),
             )
-            break
+            continue
         sheet, lint, audit, must = candidate, new_lint, new_audit, new_must
         rewrites += 1
     if must or lint:
@@ -642,6 +646,7 @@ def write_episode(
         "verdict": audit.get("verdict", ""),
         "revised": rewrites > 0,
         "rewrites": rewrites,
+        "attempts": attempts,
         "problem_history": history,
         "must_fix_left": len(must),
     }
@@ -843,6 +848,22 @@ def _dump(path: str, obj) -> None:
 
 
 _STAGES = ("map", "story", "beats")
+_EPISODE_FILE = re.compile(r"^episode_(\d+)\.(json|beats\.json|md)$")
+
+
+def _remove_stale_episodes(out_dir: str, count: int) -> None:
+    """Delete episode files numbered above ``count`` left by an earlier story.
+
+    A re-planned story can have fewer episodes; an old episode_06.json must not
+    be installable next to a five-episode outline.
+    """
+    for name in os.listdir(out_dir):
+        m = _EPISODE_FILE.match(name)
+        if m and int(m.group(1)) > count:
+            os.remove(os.path.join(out_dir, name))
+            logger.info(
+                "[story] Removed stale %s (the story now has %d episodes)", name, count
+            )
 
 
 def plan_series(
@@ -916,6 +937,7 @@ def plan_series(
         story = find_story(cards, known=known, scope=scope, audience=audience)
     _dump(story_path, story)
     _dump(os.path.join(out_dir, "outline.md"), outline_markdown(story, cards))
+    _remove_stale_episodes(out_dir, len(story["episodes"]))
     logger.info(
         "[story] Pass B: %d episode(s): %s",
         len(story["episodes"]),

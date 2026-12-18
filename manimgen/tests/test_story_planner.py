@@ -411,6 +411,28 @@ def test_lint_rejects_appeals_to_the_source():
     assert any("the source tells us" in i for i in st.lint_beats(beats))
 
 
+def test_a_worse_rewrite_does_not_end_the_loop(monkeypatch):
+    must = {
+        "issues": [
+            {
+                "beat": "beat_02",
+                "kind": "factual",
+                "severity": "must_fix",
+                "problem": "p",
+                "fix": "f",
+            }
+        ]
+    }
+    worse = {"issues": [must["issues"][0], dict(must["issues"][0], beat="beat_03")]}
+    fake = FakeLLM(beats=[_good_beats()] * 3, audits=[must, worse, {"issues": []}])
+    monkeypatch.setattr(st, "chat", fake)
+    story, cards, pages = _story_and_cards()
+    sheet = st.write_episode(story, story["episodes"][0], cards, pages)
+    assert sheet["checks"]["problem_history"] == [1, 2, 0]
+    assert sheet["checks"]["attempts"] == 2 and sheet["checks"]["rewrites"] == 1
+    assert sheet["checks"]["must_fix_left"] == 0
+
+
 def test_worse_rewrite_is_discarded(monkeypatch):
     bad = _good_beats()
     bad[0]["role"] = "formalize"
@@ -549,3 +571,22 @@ def test_pdf_prompt_no_longer_hardcodes_the_lecture_template():
     assert "Common mistakes / misconceptions" not in text
     assert "Summary / takeaways" not in text
     assert "Open on a question" in text
+
+
+def test_replanned_story_removes_stale_episode_files(tmp_path, fake):
+    pdf = _make_pdf(tmp_path / "unit.pdf", n_pages=9)
+    out = tmp_path / "p"
+    out.mkdir()
+    for name in (
+        "episode_07.json",
+        "episode_07.md",
+        "episode_07.beats.json",
+        "notes.md",
+    ):
+        (out / name).write_text("{}")
+    st.plan_series([pdf], str(out), plan_only=True)
+    assert (
+        not (out / "episode_07.json").exists() and not (out / "episode_07.md").exists()
+    )
+    assert not (out / "episode_07.beats.json").exists()
+    assert (out / "notes.md").exists()
