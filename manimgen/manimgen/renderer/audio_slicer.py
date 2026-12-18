@@ -181,8 +181,6 @@ def _ffmpeg_slice(
         "48000",
         "-ac",
         "1",
-        "-avoid_negative_ts",
-        "make_zero",
         output_path,
     ]
 

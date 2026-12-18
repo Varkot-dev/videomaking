@@ -163,14 +163,15 @@ class TestDegradedRuns:
 
         clip = os.path.join(fakes.dirs["muxed"], "section_02_cue00.mp4")
         lines = cli._read_sidecar(clip)
-        assert lines[0] == keys["section_02"]
+        # Muxed clips carry the section key plus the mux format version.
+        assert lines[0] == cli._mux_key(keys["section_02"])
         assert lines[0] != cli._topic_hash("outcomes")
         assert lines[1] == "fallback"
         assert len(lines) == 3 and lines[2]
         # The section's other sidecar (a clean one) carries the key only.
         assert cli._read_sidecar(
             os.path.join(fakes.dirs["muxed"], "section_01_cue00.mp4")
-        ) == [keys["section_01"]]
+        ) == [cli._mux_key(keys["section_01"])]
         assert not os.path.exists(clip + ".hash.tmp")
 
         # Second run: every cue is a cache hit, nothing is rendered again.
@@ -179,7 +180,10 @@ class TestDegradedRuns:
         )
         assert _main(fakes, monkeypatch, None, "--resume") == 3
         assert _statuses(fakes) == ["ok", "fallback"]
-        assert cli._read_sidecar(clip)[:2] == [keys["section_02"], "fallback"]
+        assert cli._read_sidecar(clip)[:2] == [
+            cli._mux_key(keys["section_02"]),
+            "fallback",
+        ]
         assert _manifest(fakes)["exit_code"] == 3
 
     def test_dropped_section_exits_3(self, fakes, monkeypatch):

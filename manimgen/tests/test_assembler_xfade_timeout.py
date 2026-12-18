@@ -15,7 +15,7 @@ def _timeout(*args, **kwargs):
 
 def test_all_boundaries_are_crossfaded_in_a_single_ffmpeg_run(tmp_path, monkeypatch):
     runs = []
-    monkeypatch.setattr(assembler, "_video_duration", lambda p: 10.0)
+    monkeypatch.setattr(assembler, "_video_stream_duration", lambda p: 10.0)
     monkeypatch.setattr(
         assembler.subprocess, "run", lambda cmd, **kw: runs.append((cmd, kw))
     )
@@ -27,6 +27,9 @@ def test_all_boundaries_are_crossfaded_in_a_single_ffmpeg_run(tmp_path, monkeypa
     assert cmd.count("-i") == 3
     graph = cmd[cmd.index("-filter_complex") + 1]
     assert graph.count("xfade=") == 2 and graph.count("acrossfade=") == 2
+    # Narration is overlapped, never faded: a fade-in swallowed the first
+    # syllable of every section after the first.
+    assert graph.count("c1=nofade:c2=nofade") == 2
     assert "-ar" in cmd and cmd[cmd.index("-ar") + 1] == "48000"
     assert kwargs["timeout"] >= 300
     assert result.endswith("_xfade_all.mp4")

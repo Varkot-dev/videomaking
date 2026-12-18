@@ -180,3 +180,31 @@ class TestRunStopsBeforeSceneGeneration:
         assert rc == 3
         statuses = [s["status"] for s in _manifest(fakes)["sections"]]
         assert statuses == ["ok", "silent"]
+
+
+class TestEdgeProxy:
+    """edge-tts opens a wss:// socket, for which aiohttp ignores HTTPS_PROXY."""
+
+    def test_config_proxy_wins(self, monkeypatch):
+        from manimgen.renderer import tts
+
+        monkeypatch.setitem(tts._TTS_CFG, "proxy", "http://cfg:1")
+        monkeypatch.setenv("HTTPS_PROXY", "http://env:2")
+        assert tts._edge_proxy() == "http://cfg:1"
+
+    def test_https_proxy_is_passed_on(self, monkeypatch):
+        from manimgen.renderer import tts
+
+        monkeypatch.delitem(tts._TTS_CFG, "proxy", raising=False)
+        for name in ("WSS_PROXY", "wss_proxy", "https_proxy"):
+            monkeypatch.delenv(name, raising=False)
+        monkeypatch.setenv("HTTPS_PROXY", "http://env:2")
+        assert tts._edge_proxy() == "http://env:2"
+
+    def test_no_proxy_anywhere(self, monkeypatch):
+        from manimgen.renderer import tts
+
+        monkeypatch.delitem(tts._TTS_CFG, "proxy", raising=False)
+        for name in ("WSS_PROXY", "wss_proxy", "HTTPS_PROXY", "https_proxy"):
+            monkeypatch.delenv(name, raising=False)
+        assert tts._edge_proxy() is None

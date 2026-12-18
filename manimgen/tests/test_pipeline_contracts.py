@@ -403,9 +403,10 @@ class TestAssemblerSampleRateContract:
                 "Sample rate mismatch will cause drift in subsequent re-encodes."
             )
 
-    def test_hard_concat_uses_stream_copy(self, tmp_path):
-        """_hard_concat must use stream copy (-c copy) — inputs are already normalised
-        to 48kHz by _normalise_all, so re-encoding would be a lossy no-op."""
+    def test_hard_concat_copies_video_and_encodes_audio_at_48khz(self, tmp_path):
+        """_hard_concat copies the video (inputs are already normalised) and
+        re-encodes only the joined audio, at 48 kHz: stream-copying AAC through
+        the concat demuxer let each clip's encoder overhang pile up (drift)."""
         from manimgen.renderer import assembler
         commands = []
 
@@ -413,20 +414,17 @@ class TestAssemblerSampleRateContract:
             commands.append(list(cmd))
             m = MagicMock()
             m.returncode = 0
+            m.stdout = "1.0\n"
             return m
 
         with patch.object(assembler.subprocess, "run", side_effect=fake_run):
-            try:
-                assembler._hard_concat(["a.mp4", "b.mp4"], str(tmp_path / "out.mp4"))
-            except Exception:
-                pass
+            assembler._hard_concat(["a.mp4", "b.mp4"], str(tmp_path / "out.mp4"))
 
-        assert commands, "Expected at least one ffmpeg call"
-        cmd_str = " ".join(commands[0])
-        assert "-c copy" in cmd_str or ("-c" in cmd_str and "copy" in cmd_str), (
-            f"_hard_concat must use stream copy, not re-encode: {cmd_str}. "
-            "Inputs are already 48kHz from _normalise_all."
-        )
+        ffmpeg = [c for c in commands if c[0] == "ffmpeg"]
+        assert len(ffmpeg) == 1
+        cmd = ffmpeg[0]
+        assert cmd[cmd.index("-c:v") + 1] == "copy"
+        assert cmd[cmd.index("-ar") + 1] == "48000"
 
     def test_xfade_pair_enforces_48khz(self, tmp_path):
         """_xfade_pair must include -ar 48000 in its acrossfade re-encode."""

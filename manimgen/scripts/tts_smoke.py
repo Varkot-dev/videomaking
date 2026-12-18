@@ -464,10 +464,24 @@ def probe_audio(path: str) -> dict:
 
 
 def narrate(text: str, path: str):
-    """The pipeline's own narration call. Returns the WordTimestamp list."""
-    from manimgen.renderer.tts import generate_narration
+    """The pipeline's own narration call, pinned to edge-tts. Returns the
+    WordTimestamp list.
 
-    _, timestamps = generate_narration(text, path)
+    This script answers whether Microsoft's service works from this machine
+    (#109). With the shipped config (engine kokoro) it used to report PASS from
+    the offline voice without ever reaching the service, so the engine is
+    pinned to edge-tts and the offline fallback is off for the call.
+    """
+    from manimgen.renderer import tts
+
+    cfg = tts._TTS_CFG
+    saved = dict(cfg)
+    cfg.update({"engine": "edge-tts", "fallback_engine": "none"})
+    try:
+        _, timestamps = tts.generate_narration(text, path)
+    finally:
+        cfg.clear()
+        cfg.update(saved)
     return timestamps
 
 
